@@ -2,14 +2,18 @@ import { ArrowDownToLine, ArrowUpFromLine, ChartColumn, HandCoins, Layers, Packa
 import Link from "next/link";
 import { BuySellChart } from "@/components/buy-sell-chart";
 import { Card, cn } from "@/components/ui";
-import { addDays, bangkokToday, fmtBillNo, fmtMoney, fmtQty, fmtSaleNo, monthStart, weekStart } from "@/lib/bill";
+import { addDays, bangkokToday, fmtBillNo, fmtMoney, fmtSaleNo, monthStart, weekStart } from "@/lib/bill";
 import { getBills } from "@/lib/queries";
-import { getDaily, getProductSummary, getSales, getTotals } from "@/lib/trade-queries";
+import { getDaily, getFilterOptions, getProductSummary, getSales, getTotals } from "@/lib/trade-queries";
+import { FilterBar, readFilters, type SP } from "@/components/table-tools";
+import { TypeSummaryTable } from "@/components/type-summary";
 import { fmtDate } from "@/lib/trend";
 
 export const metadata = { title: "Dashboard" };
 
-export default async function Dashboard() {
+export default async function Dashboard({ searchParams }: { searchParams: Promise<SP> }) {
+  const sp = await searchParams;
+  const filters = readFilters(sp);
   const today = bangkokToday();
   const periods = [
     { label: "วันนี้", from: today, to: today },
@@ -17,14 +21,15 @@ export default async function Dashboard() {
     { label: "เดือนนี้", from: monthStart(today), to: today },
     { label: "รวมทั้งหมด", from: null, to: null },
   ];
-  const [totals, daily, bills, sales, byType] = await Promise.all([
+  const [totals, daily, bills, sales, byType, options] = await Promise.all([
     Promise.all(periods.map((p) => getTotals(p))),
     getDaily(addDays(today, -13), today),
     getBills("", 5),
     getSales("", 5),
-    getProductSummary(),
+    getProductSummary(filters),
+    getFilterOptions(),
   ]);
-  const all = byType.flatMap((g) => g.rows);
+  const all = byType.flatMap((g) => g.rows).filter((r) => !filters.product || r.productId === filters.product);
   const profit = Math.round(all.reduce((t, r) => t + r.profit, 0) * 100) / 100;
   const costLeft = Math.round(all.reduce((t, r) => t + r.costLeft, 0) * 100) / 100;
 
@@ -87,53 +92,10 @@ export default async function Dashboard() {
           </span>
           <Link href="/stock" className="text-xs text-brand-600 hover:underline">สต็อก</Link>
         </div>
-        {byType.length === 0 ? (
-          <p className="px-4 py-6 text-center text-sm text-slate-400">ยังไม่มีการซื้อขาย</p>
-        ) : (
-          <table className="w-full min-w-[48rem] text-sm">
-            <thead>
-              <tr className="text-xs text-slate-500">
-                <th className="px-4 py-2 text-left font-medium">สินค้า (หน่วย)</th>
-                <th className="px-3 py-2 text-right font-medium">ซื้อเข้า / ทุน</th>
-                <th className="px-3 py-2 text-right font-medium">ขายออก</th>
-                <th className="px-3 py-2 text-right font-medium">ทุนของที่ขาย</th>
-                <th className="px-3 py-2 text-right font-medium">กำไร</th>
-                <th className="px-4 py-2 text-right font-medium">คงเหลือ / ทุนคงเหลือ</th>
-              </tr>
-            </thead>
-            {byType.map((g) => (
-              <tbody key={g.name} className="border-t border-slate-100">
-                <tr>
-                  <td colSpan={6} className="bg-slate-50 px-4 py-1.5 text-xs font-semibold text-slate-600">{g.name}</td>
-                </tr>
-                {g.rows.map((r) => (
-                  <tr key={r.key} className="border-t border-slate-50">
-                    <td className="px-4 py-2 font-medium text-slate-800">
-                      {r.title} {r.unitName && <span className="text-xs font-normal text-slate-400">({r.unitName})</span>}
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums">
-                      {r.boughtQty || r.addedQty ? <>{fmtQty(r.boughtQty + r.addedQty)} <span className="text-xs text-slate-400">{r.unitName}</span></> : <span className="text-slate-300">—</span>}
-                      {r.boughtAmount > 0 && <span className="block text-xs text-slate-400">{fmtMoney(r.boughtAmount)}</span>}
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums">
-                      {r.soldQty ? <>{fmtQty(r.soldQty)} <span className="text-xs text-slate-400">{r.unitName}</span></> : <span className="text-slate-300">—</span>}
-                      {r.soldAmount > 0 && <span className="block text-xs text-slate-400">{fmtMoney(r.soldAmount)}</span>}
-                    </td>
-                    <td className="px-3 py-2 text-right tabular-nums text-slate-600">{r.soldQty ? fmtMoney(r.soldCost) : <span className="text-slate-300">—</span>}</td>
-                    <td className={cn("px-3 py-2 text-right font-semibold tabular-nums", r.profit < 0 ? "text-accent-600" : r.profit > 0 ? "text-up" : "text-slate-400")}>
-                      {r.soldQty ? `${r.profit > 0 ? "+" : ""}${fmtMoney(r.profit)}` : <span className="font-normal text-slate-300">—</span>}
-                    </td>
-                    <td className="px-4 py-2 text-right tabular-nums">
-                      <span className={cn("font-semibold", r.onHand > 0 ? "text-brand-700" : "text-slate-400")}>{fmtQty(r.onHand)}</span>{" "}
-                      <span className="text-xs text-slate-400">{r.unitName}</span>
-                      {r.costLeft > 0 && <span className="block text-xs text-slate-400">{fmtMoney(r.costLeft)}</span>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            ))}
-          </table>
-        )}
+        <div className="px-4 pt-3">
+          <FilterBar path="/dashboard" sp={sp} products={options.products} lots={options.lots} placeholder="ชื่อสินค้า หมวด หน่วย" />
+        </div>
+        <TypeSummaryTable groups={byType} sp={sp} path="/dashboard" />
       </Card>
 
       <div className="mb-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">

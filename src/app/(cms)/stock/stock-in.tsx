@@ -1,6 +1,6 @@
 "use client";
 
-import { PackagePlus, Save, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, PackagePlus, Save, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { PriceInput } from "@/components/price-input";
@@ -29,6 +29,20 @@ export function StockIn({ products, items, history }: { products: TradeOption[];
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState<string>();
+  // stock table sort: column and direction (1 = low → high / ก → ฮ)
+  const [sort, setSort] = useState<{ col: "title" | "fromLots" | "added" | "total"; dir: 1 | -1 }>({ col: "title", dir: 1 });
+  const sortTh = (col: typeof sort.col, label: string, className: string) => (
+    <th className={className} aria-sort={sort.col === col ? (sort.dir === 1 ? "ascending" : "descending") : undefined}>
+      <button
+        type="button"
+        onClick={() => setSort((s) => (s.col === col ? { col, dir: s.dir === 1 ? -1 : 1 } : { col, dir: col === "title" ? 1 : -1 }))}
+        className={cn("inline-flex items-center gap-1 hover:text-ink-900", className.includes("text-right") && "flex-row-reverse", sort.col === col && "font-semibold text-ink-900")}
+      >
+        {label}
+        {sort.col !== col ? <ArrowUpDown className="size-3.5 text-slate-300" /> : sort.dir === 1 ? <ArrowUp className="size-3.5" /> : <ArrowDown className="size-3.5" />}
+      </button>
+    </th>
+  );
 
   const onHand = useMemo(
     () => (picked ? items.filter((i) => sameAs(i, picked)).reduce((t, i) => t + i.total, 0) : 0),
@@ -129,10 +143,10 @@ export function StockIn({ products, items, history }: { products: TradeOption[];
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
               <tr>
-                <th className="px-4 py-2">สินค้า</th>
-                <th className="hidden px-3 py-2 text-right sm:table-cell">จาก LOT</th>
-                <th className="hidden px-3 py-2 text-right sm:table-cell">เติมเอง</th>
-                <th className="px-4 py-2 text-right">รวม</th>
+                {sortTh("title", "สินค้า", "px-4 py-2")}
+                {sortTh("fromLots", "จาก LOT", "hidden px-3 py-2 text-right sm:table-cell")}
+                {sortTh("added", "เติมเอง", "hidden px-3 py-2 text-right sm:table-cell")}
+                {sortTh("total", "รวม", "px-4 py-2 text-right")}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -141,7 +155,7 @@ export function StockIn({ products, items, history }: { products: TradeOption[];
               )}
               {items
                 .filter((i) => i.total > 0)
-                .sort((a, b) => a.title.localeCompare(b.title, "th"))
+                .sort((a, b) => (sort.col === "title" ? a.title.localeCompare(b.title, "th") : a[sort.col] - b[sort.col]) * sort.dir)
                 .map((i) => (
                   <tr key={i.key}>
                     <td className="px-4 py-2 font-medium text-slate-800">{i.title}</td>

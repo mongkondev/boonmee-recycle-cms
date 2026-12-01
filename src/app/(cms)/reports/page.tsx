@@ -1,12 +1,13 @@
 import Link from "next/link";
 import { BuySellChart } from "@/components/buy-sell-chart";
 import { Card, cn, PageHeader } from "@/components/ui";
-import { addDays, bangkokToday, fmtMoney, fmtQty, monthStart, weekStart } from "@/lib/bill";
-import { getDaily, getItemReport, getTotals } from "@/lib/trade-queries";
+import { addDays, bangkokToday, fmtMoney, monthStart, weekStart } from "@/lib/bill";
+import { FilterBar, readFilters, SortTh, sortRows, type SP } from "@/components/table-tools";
+import { TypeSummaryTable } from "@/components/type-summary";
+import { getDaily, getFilterOptions, getProductSummary, getTotals } from "@/lib/trade-queries";
 
 export const metadata = { title: "รายงานซื้อ-ขาย" };
 
-const isDay = (s?: string) => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
 const thDay = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("th-TH", { day: "numeric", month: "short", year: "2-digit", timeZone: "UTC" });
 const thMonth = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString("th-TH", { month: "long", year: "numeric", timeZone: "UTC" });
 
@@ -24,30 +25,40 @@ function presets(today: string) {
   ];
 }
 
-export default async function ReportsPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string }> }) {
+export default async function ReportsPage({ searchParams }: { searchParams: Promise<SP> }) {
   const sp = await searchParams;
+  const filters = readFilters(sp);
   const today = bangkokToday();
-  let from = isDay(sp.from) ? sp.from! : monthStart(today);
-  let to = isDay(sp.to) ? sp.to! : today;
+  let from = filters.from ?? monthStart(today);
+  let to = filters.to ?? today;
   if (from > to) [from, to] = [to, from];
   const range = { from, to };
   const days = Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1;
 
-  const [totals, daily, items] = await Promise.all([getTotals(range), getDaily(from, to), getItemReport(range)]);
+  const [totals, daily, byType, options] = await Promise.all([
+    getTotals(range),
+    getDaily(from, to),
+    getProductSummary({ ...range, lot: filters.lot }),
+    getFilterOptions(),
+  ]);
   // long ranges read better month by month
   const byMonth = days > 62;
   const periods = byMonth
     ? Object.values(
-        daily.reduce<Record<string, { label: string; buy: number; sell: number }>>((acc, d) => {
+        daily.reduce<Record<string, { key: string; label: string; buy: number; sell: number }>>((acc, d) => {
           const m = d.day.slice(0, 7);
-          acc[m] ??= { label: thMonth(m), buy: 0, sell: 0 };
+          acc[m] ??= { key: m, label: thMonth(m), buy: 0, sell: 0 };
           acc[m].buy += d.buy;
           acc[m].sell += d.sell;
           return acc;
         }, {}),
       )
-    : daily.map((d) => ({ label: thDay(d.day), buy: d.buy, sell: d.sell }));
-  const active = periods.filter((p) => p.buy || p.sell).reverse();
+    : daily.map((d) => ({ key: d.day, label: thDay(d.day), buy: d.buy, sell: d.sell }));
+  const active = sortRows(
+    periods.filter((p) => p.buy || p.sell).reverse(),
+    sp,
+    { day: (p) => p.key, buy: (p) => p.buy, sell: (p) => p.sell, net: (p) => p.sell - p.buy },
+  );
 
   return (
     <>
@@ -72,6 +83,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           })}
         </div>
         <form className="flex flex-wrap items-end gap-2">
+          {(["q", "product", "lot", "sort", "dir"] as const).map((k) => typeof sp[k] === "string" && sp[k] && <input key={k} type="hidden" name={k} value={sp[k]} />)}
           <label className="text-xs text-slate-500">
             ตั้งแต่
             <input type="date" name="from" defaultValue={from} className="mt-1 block h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm shadow-sm" />
@@ -109,10 +121,10 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
               <tr>
-                <th className="px-4 py-2">{byMonth ? "เดือน" : "วันที่"}</th>
-                <th className="px-3 py-2 text-right">ซื้อเข้า</th>
-                <th className="px-3 py-2 text-right">ขายออก</th>
-                <th className="hidden px-4 py-2 text-right sm:table-cell">สุทธิ</th>
+                <SortTh path="/reports" sp={sp} col="day" className="px-4 py-2">{byMonth ? "เดือน" : "วันที่"}</SortTh>
+                <SortTh path="/reports" sp={sp} col="buy" right className="px-3 py-2 text-right">ซื้อเข้า</SortTh>
+                <SortTh path="/reports" sp={sp} col="sell" right className="px-3 py-2 text-right">ขายออก</SortTh>
+                <SortTh path="/reports" sp={sp} col="net" right className="hidden px-4 py-2 text-right sm:table-cell">สุทธิ</SortTh>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -136,52 +148,12 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           )}
         </Card>
 
-        <Card className="overflow-x-auto">
+        <Card className="overflow-x-auto xl:col-span-2">
           <div className="border-b border-slate-100 px-4 py-3 text-sm font-semibold text-ink-900">แยกตามประเภทสินค้า (และหน่วย)</div>
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
-              <tr>
-                <th className="px-4 py-2">รายการ</th>
-                <th className="px-3 py-2 text-right">ซื้อเข้า</th>
-                <th className="px-3 py-2 text-right">ขายออก</th>
-                <th className="px-4 py-2 text-right">กำไร</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {items.length === 0 && (
-                <tr><td colSpan={4} className="py-10 text-center text-slate-400">ไม่มีรายการในช่วงนี้</td></tr>
-              )}
-              {items.map((i) => (
-                <tr key={i.key}>
-                  <td className="px-4 py-2 font-medium text-slate-800">{i.title}{i.unitName && <span className="ml-1 text-xs font-normal text-slate-400">({i.unitName})</span>}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">
-                    {i.buyQty ? (
-                      <>
-                        {fmtMoney(i.buyAmount)}
-                        <div className="text-xs text-slate-400">{fmtQty(i.buyQty)} {i.unitName}</div>
-                      </>
-                    ) : <span className="text-slate-300">—</span>}
-                  </td>
-                  <td className="px-3 py-2 text-right tabular-nums">
-                    {i.sellQty ? (
-                      <>
-                        {fmtMoney(i.sellAmount)}
-                        <div className="text-xs text-slate-400">{fmtQty(i.sellQty)} {i.unitName}</div>
-                      </>
-                    ) : <span className="text-slate-300">—</span>}
-                  </td>
-                  <td className={cn("px-4 py-2 text-right tabular-nums", i.sellAmount - i.sellCost < 0 && "text-accent-600")}>
-                    {i.sellQty ? (
-                      <>
-                        {fmtMoney(i.sellAmount - i.sellCost)}
-                        <div className="text-xs text-slate-400">ทุน {fmtMoney(i.sellCost)}</div>
-                      </>
-                    ) : <span className="text-slate-300">—</span>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="px-4 pt-3">
+            <FilterBar path="/reports" sp={sp} show={["q", "product", "lot"]} keep={["from", "to"]} products={options.products} lots={options.lots} placeholder="ชื่อสินค้า หมวด หน่วย" />
+          </div>
+          <TypeSummaryTable groups={byType} sp={sp} path="/reports" />
         </Card>
       </div>
     </>

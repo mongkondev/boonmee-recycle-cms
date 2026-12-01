@@ -1,15 +1,26 @@
-import { Plus, ReceiptText, Search } from "lucide-react";
+import { Plus, ReceiptText } from "lucide-react";
 import Link from "next/link";
+import { FilterBar, readFilters, SortTh, sortRows, type SP } from "@/components/table-tools";
 import { Card, PageHeader } from "@/components/ui";
+import { getFilterOptions } from "@/lib/trade-queries";
 import { fmtBillNo, fmtMoney, PAYMENT_LABEL } from "@/lib/bill";
 import { getBills } from "@/lib/queries";
 import { fmtDate } from "@/lib/trend";
 
 export const metadata = { title: "บิลรับซื้อ" };
 
-export default async function BillsPage({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
-  const q = ((await searchParams).q ?? "").slice(0, 100);
-  const bills = await getBills(q);
+export default async function BillsPage({ searchParams }: { searchParams: Promise<SP> }) {
+  const sp = await searchParams;
+  const f = readFilters(sp);
+  const q = f.q;
+  const [rows, options] = await Promise.all([getBills(q, 500, f), getFilterOptions()]);
+  const bills = sortRows(rows, sp, {
+    no: (b) => b.billNo,
+    customer: (b) => b.customerName ?? "",
+    date: (b) => b.billDate,
+    pay: (b) => b.paymentMethod,
+    total: (b) => b.total,
+  });
   const sum = bills.reduce((s, b) => s + b.total, 0);
   return (
     <>
@@ -22,27 +33,16 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
           </Link>
         }
       />
-      <form className="mb-4 flex gap-2">
-        <div className="relative flex-1 sm:max-w-md">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
-          <input
-            name="q"
-            defaultValue={q}
-            placeholder="ค้นหาเลขที่บิล เลข LOT ชื่อลูกค้า หรือรายการ"
-            className="h-10 w-full rounded-lg border border-slate-200 bg-white pr-3 pl-9 text-sm shadow-sm outline-none focus:border-brand-500 focus:ring-3 focus:ring-brand-500/15"
-          />
-        </div>
-        <button className="h-10 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50">ค้นหา</button>
-      </form>
+      <FilterBar path="/bills" sp={sp} products={options.products} lots={options.lots} placeholder="เลขที่บิล เลข LOT ชื่อลูกค้า รายการ" />
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
             <tr>
-              <th className="px-4 py-3">เลขที่</th>
-              <th className="px-3 py-3">ลูกค้า</th>
-              <th className="hidden px-3 py-3 md:table-cell">วันที่</th>
-              <th className="hidden px-3 py-3 text-center sm:table-cell">การจ่าย</th>
-              <th className="px-4 py-3 text-right">รวม (บาท)</th>
+              <SortTh path="/bills" sp={sp} col="no" className="px-4 py-3">เลขที่</SortTh>
+              <SortTh path="/bills" sp={sp} col="customer" textCol className="px-3 py-3">ลูกค้า</SortTh>
+              <SortTh path="/bills" sp={sp} col="date" className="hidden px-3 py-3 md:table-cell">วันที่</SortTh>
+              <SortTh path="/bills" sp={sp} col="pay" textCol className="hidden px-3 py-3 text-center sm:table-cell">การจ่าย</SortTh>
+              <SortTh path="/bills" sp={sp} col="total" right className="px-4 py-3 text-right">รวม (บาท)</SortTh>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -50,7 +50,7 @@ export default async function BillsPage({ searchParams }: { searchParams: Promis
               <tr>
                 <td colSpan={5} className="py-16 text-center text-slate-400">
                   <ReceiptText className="mx-auto mb-3 size-8" />
-                  {q ? "ไม่พบบิลที่ค้นหา" : "ยังไม่มีรายการรับซื้อ"}
+                  {q || f.from || f.to || f.product || f.lot ? "ไม่พบบิลตามตัวกรอง" : "ยังไม่มีรายการรับซื้อ"}
                 </td>
               </tr>
             )}

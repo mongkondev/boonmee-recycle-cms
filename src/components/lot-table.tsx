@@ -1,21 +1,28 @@
 import Link from "next/link";
 import { fmtMoney } from "@/lib/bill";
 import type { LotSummary } from "@/lib/trade-queries";
+import { SortTh, type SP } from "./table-tools";
 import { cn } from "./ui";
 
 const thDay = (d: string) => new Date(d).toLocaleDateString("th-TH", { day: "numeric", month: "short", year: "2-digit", timeZone: "Asia/Bangkok" });
 
 /** LOT ซื้อเข้า / ขายไป / ทุนคงเหลือ (โดยประมาณ). */
-export function LotTable({ lots, empty }: { lots: LotSummary[]; empty: string }) {
+export function LotTable({ lots, empty, sort }: { lots: LotSummary[]; empty: string; sort?: { path: string; sp: SP } }) {
+  const Th = ({ col, className, right, children }: { col: string; className: string; right?: boolean; children: React.ReactNode }) =>
+    sort ? (
+      <SortTh path={sort.path} sp={sort.sp} col={col} right={right} textCol={col === "lot"} className={className}>{children}</SortTh>
+    ) : (
+      <th className={className}>{children}</th>
+    );
   const sum = lots.reduce((s, l) => ({ cost: s.cost + l.cost, sold: s.sold + l.sold, remaining: s.remaining + l.remaining }), { cost: 0, sold: 0, remaining: 0 });
   return (
     <table className="w-full text-sm">
       <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
         <tr>
-          <th className="px-4 py-2.5">LOT</th>
-          <th className="hidden px-3 py-2.5 text-right sm:table-cell">ซื้อเข้า</th>
-          <th className="hidden px-3 py-2.5 text-right sm:table-cell">ขายไป</th>
-          <th className="px-4 py-2.5 text-right">คงเหลือ (ประมาณ)</th>
+          <Th col="lot" className="px-4 py-2.5">LOT</Th>
+          <Th col="cost" right className="hidden px-3 py-2.5 text-right sm:table-cell">ซื้อเข้า</Th>
+          <Th col="sold" right className="hidden px-3 py-2.5 text-right sm:table-cell">ขายไป</Th>
+          <Th col="remaining" right className="px-4 py-2.5 text-right">คงเหลือ (ประมาณ)</Th>
         </tr>
       </thead>
       <tbody className="divide-y divide-slate-100">

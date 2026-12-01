@@ -2,6 +2,7 @@ import "server-only";
 import { asc, eq, sql } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { MenuSnapshot } from "./menu";
+import { isProductLine, type ListFilter } from "./sql-filters";
 import type { CategoryTree, ProductRow, ShopSettings, Unit } from "./types";
 
 type Executor = Pick<typeof db, "execute">;
@@ -100,7 +101,8 @@ export async function getSettings(): Promise<ShopSettings> {
   return { ...DEFAULT_SETTINGS, ...Object.fromEntries(rows.map((r) => [r.key, r.value])) };
 }
 
-export async function getHistory(limit = 300) {
+export async function getHistory(limit = 300, f: ListFilter & { q?: string } = {}) {
+  const like = `%${(f.q ?? "").trim()}%`;
   const rows = await db.execute<Record<string, unknown>>(sql`
     select h.id, h.product_id, p.title, h.old_price, h.new_price, h.changed_at,
            coalesce(us.display_name, us.email, us.username) as changed_by, mc.name as main_name, sc.name as sub_name, u.name as unit_name
@@ -111,6 +113,10 @@ export async function getHistory(limit = 300) {
     left join units u on u.id = p.unit_id
     left join users us on us.id = h.changed_by
     where h.old_price is not null
+      ${f.product ? sql`and h.product_id = ${f.product}` : sql``}
+      ${f.from ? sql`and (h.changed_at at time zone 'Asia/Bangkok')::date >= ${f.from}::date` : sql``}
+      ${f.to ? sql`and (h.changed_at at time zone 'Asia/Bangkok')::date <= ${f.to}::date` : sql``}
+      ${f.q?.trim() ? sql`and (p.title ilike ${like} or mc.name ilike ${like} or sc.name ilike ${like})` : sql``}
     order by h.changed_at desc, h.id desc limit ${limit}
   `);
   return rows.map((r) => ({
@@ -215,7 +221,7 @@ export async function getUsersAndInvites() {
   };
 }
 
-export async function getBills(search = "", limit = 200) {
+export async function getBills(search = "", limit = 200, f: ListFilter = {}) {
   const q = search.trim();
   const like = `%${q}%`;
   const rows = await db.execute<Record<string, unknown>>(sql`
@@ -223,8 +229,13 @@ export async function getBills(search = "", limit = 200) {
            (select count(*)::int from bill_items i where i.bill_id = b.id) as item_count,
            coalesce(u.display_name, u.email, u.username) as created_by
     from bills b left join users u on u.id = b.created_by
-    ${q ? sql`where b.customer_name ilike ${like} or b.lot_no ilike ${like} or b.lot_note ilike ${like} or b.bill_no::text = ${q.replace(/^#?0*/, "")}
-      or exists (select 1 from bill_items i where i.bill_id = b.id and i.title ilike ${like})` : sql``}
+    where true
+      ${f.from ? sql`and (b.bill_date at time zone 'Asia/Bangkok')::date >= ${f.from}::date` : sql``}
+      ${f.to ? sql`and (b.bill_date at time zone 'Asia/Bangkok')::date <= ${f.to}::date` : sql``}
+      ${f.lot ? sql`and b.id = ${f.lot}` : sql``}
+      ${f.product ? sql`and exists (select 1 from bill_items i where i.bill_id = b.id and ${isProductLine("i", f.product)})` : sql``}
+    ${q ? sql`and (b.customer_name ilike ${like} or b.lot_no ilike ${like} or b.lot_note ilike ${like} or b.bill_no::text = ${q.replace(/^#?0*/, "")}
+      or exists (select 1 from bill_items i where i.bill_id = b.id and i.title ilike ${like}))` : sql``}
     order by b.bill_date desc, b.id desc limit ${limit}
   `);
   return rows.map((r) => ({

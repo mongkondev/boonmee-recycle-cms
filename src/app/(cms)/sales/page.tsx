@@ -1,22 +1,31 @@
-import { HandCoins, Plus, Search } from "lucide-react";
+import { HandCoins, Plus } from "lucide-react";
 import Link from "next/link";
+import { FilterBar, readFilters, SortTh, sortRows, type SP } from "@/components/table-tools";
 import { Card, PageHeader } from "@/components/ui";
 import { fmtMoney, fmtSaleNo, PAYMENT_LABEL } from "@/lib/bill";
-import { getSales } from "@/lib/trade-queries";
+import { getFilterOptions, getSales } from "@/lib/trade-queries";
 import { fmtDate } from "@/lib/trend";
 
 export const metadata = { title: "ขายออก" };
 
-export default async function SalesPage({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
+export default async function SalesPage({ searchParams }: { searchParams: Promise<SP> }) {
   const sp = await searchParams;
-  const q = (sp.q ?? "").slice(0, 100);
-  const sales = await getSales(q);
+  const f = readFilters(sp);
+  const q = f.q;
+  const [rows, options] = await Promise.all([getSales(q, 500, f), getFilterOptions()]);
+  const sales = sortRows(rows, sp, {
+    no: (s) => s.id,
+    buyer: (s) => s.buyerName ?? "",
+    date: (s) => s.saleDate,
+    pay: (s) => s.paymentMethod,
+    total: (s) => s.total,
+  });
   const sum = sales.reduce((s, b) => s + b.total, 0);
   return (
     <>
       <PageHeader
         title="ขายออก / รายรับ"
-        description="ใบขาย A5 ส่งผู้ซื้อได้ · ยอดขายแต่ละแถวหักทุนคงเหลือของ LOT ที่เลือก"
+        description="ใบขาย A5 ส่งผู้ซื้อได้ · ขายตามประเภทสินค้า ตัดจาก LOT เก่าก่อน (FIFO)"
         actions={
           <Link href="/sales/new" className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-brand-500 px-4 text-sm font-medium text-white shadow-sm hover:bg-brand-600">
             <Plus className="size-4" /> บันทึกขายออก
@@ -24,27 +33,16 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
         }
       />
 
-      <form className="mb-4 flex gap-2">
-        <div className="relative flex-1 sm:max-w-md">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-400" />
-          <input
-            name="q"
-            defaultValue={q}
-            placeholder="ค้นหาเลขที่ ผู้ซื้อ รายการ หรือเลข LOT"
-            className="h-10 w-full rounded-lg border border-slate-200 bg-white pr-3 pl-9 text-sm shadow-sm outline-none focus:border-brand-500 focus:ring-3 focus:ring-brand-500/15"
-          />
-        </div>
-        <button className="h-10 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50">ค้นหา</button>
-      </form>
+      <FilterBar path="/sales" sp={sp} products={options.products} lots={options.lots} placeholder="เลขที่ ผู้ซื้อ รายการ เลข LOT" />
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
             <tr>
-              <th className="px-4 py-3">เลขที่</th>
-              <th className="px-3 py-3">ผู้ซื้อ</th>
-              <th className="hidden px-3 py-3 md:table-cell">วันที่</th>
-              <th className="hidden px-3 py-3 text-center sm:table-cell">รับเงิน</th>
-              <th className="px-4 py-3 text-right">รวม (บาท)</th>
+              <SortTh path="/sales" sp={sp} col="no" className="px-4 py-3">เลขที่</SortTh>
+              <SortTh path="/sales" sp={sp} col="buyer" textCol className="px-3 py-3">ผู้ซื้อ</SortTh>
+              <SortTh path="/sales" sp={sp} col="date" className="hidden px-3 py-3 md:table-cell">วันที่</SortTh>
+              <SortTh path="/sales" sp={sp} col="pay" textCol className="hidden px-3 py-3 text-center sm:table-cell">รับเงิน</SortTh>
+              <SortTh path="/sales" sp={sp} col="total" right className="px-4 py-3 text-right">รวม (บาท)</SortTh>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -52,7 +50,7 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
               <tr>
                 <td colSpan={5} className="py-16 text-center text-slate-400">
                   <HandCoins className="mx-auto mb-3 size-8" />
-                  {q ? "ไม่พบรายการที่ค้นหา" : "ยังไม่มีรายการขาย"}
+                  {q || f.from || f.to || f.product || f.lot ? "ไม่พบรายการตามตัวกรอง" : "ยังไม่มีรายการขาย"}
                 </td>
               </tr>
             )}

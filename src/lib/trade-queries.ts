@@ -2,9 +2,9 @@ import "server-only";
 import { asc, eq, sql, type SQL } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { getBillProducts, getProducts } from "./queries";
+import { isProductLine, type ListFilter } from "./sql-filters";
 
 const BKK = sql.raw("'Asia/Bangkok'");
-const ITEM_KEY = sql.raw(`coalesce('p' || m.product_id, 't' || lower(trim(m.title))) || '|' || coalesce(m.unit_name, '')`);
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
@@ -31,7 +31,7 @@ export type LotSummary = {
   profit: number;
 };
 
-export async function getLots(opts: { id?: number; open?: boolean; search?: string; limit?: number } = {}): Promise<LotSummary[]> {
+export async function getLots(opts: { id?: number; open?: boolean; search?: string; limit?: number } & ListFilter = {}): Promise<LotSummary[]> {
   const q = opts.search?.trim();
   const like = `%${q}%`;
   const rows = await db.execute<Record<string, unknown>>(sql`
@@ -42,6 +42,9 @@ export async function getLots(opts: { id?: number; open?: boolean; search?: stri
     from bills b
     where true
       ${opts.id ? sql`and b.id = ${opts.id}` : sql``}
+      ${opts.lot ? sql`and b.id = ${opts.lot}` : sql``}
+      ${opts.product ? sql`and exists (select 1 from bill_items i where i.bill_id = b.id and ${isProductLine("i", opts.product)})` : sql``}
+      and ${inRange(sql`b.bill_date`, { from: opts.from ?? null, to: opts.to ?? null })}
       ${opts.open === true ? sql`and b.lot_closed_at is null` : opts.open === false ? sql`and b.lot_closed_at is not null` : sql``}
       ${q ? sql`and (b.lot_no ilike ${like} or b.lot_note ilike ${like} or b.customer_name ilike ${like}
         or exists (select 1 from bill_items i where i.bill_id = b.id and i.title ilike ${like}))` : sql``}
@@ -214,7 +217,7 @@ export async function getSellProducts() {
 
 /* ---------------- sales & customers ---------------- */
 
-export async function getSales(search = "", limit = 200) {
+export async function getSales(search = "", limit = 200, f: ListFilter = {}) {
   const q = search.trim();
   const like = `%${q}%`;
   const rows = await db.execute<Record<string, unknown>>(sql`
@@ -223,10 +226,14 @@ export async function getSales(search = "", limit = 200) {
            (select string_agg(distinct b.lot_no, ', ') from sale_items si join sale_allocations a on a.sale_item_id = si.id
               join bill_items i on i.id = a.bill_item_id join bills b on b.id = i.bill_id where si.sale_id = s.id) as lots
     from sales s
-    ${q ? sql`where s.buyer_name ilike ${like} or s.id::text = ${q.replace(/^[#sS]?0*/, "")}
+    where ${inRange(sql`s.sale_date`, { from: f.from ?? null, to: f.to ?? null })}
+      ${f.product ? sql`and exists (select 1 from sale_items i where i.sale_id = s.id and ${isProductLine("i", f.product)})` : sql``}
+      ${f.lot ? sql`and exists (select 1 from sale_items si join sale_allocations a on a.sale_item_id = si.id join bill_items i on i.id = a.bill_item_id
+                                 where si.sale_id = s.id and i.bill_id = ${f.lot})` : sql``}
+    ${q ? sql`and (s.buyer_name ilike ${like} or s.id::text = ${q.replace(/^[#sS]?0*/, "")}
       or exists (select 1 from sale_items i where i.sale_id = s.id and i.title ilike ${like})
       or exists (select 1 from sale_items si join sale_allocations a on a.sale_item_id = si.id join bill_items i on i.id = a.bill_item_id
-                 join bills b on b.id = i.bill_id where si.sale_id = s.id and b.lot_no ilike ${like})` : sql``}
+                 join bills b on b.id = i.bill_id where si.sale_id = s.id and b.lot_no ilike ${like}))` : sql``}
     order by s.sale_date desc, s.id desc limit ${limit}
   `);
   return rows.map((r) => ({
@@ -268,24 +275,25 @@ export async function getCustomers(): Promise<Customer[]> {
 
 /* ---------------- reports ---------------- */
 
-/** Inclusive Bangkok calendar-day range; null = open ended. */
 /**
- * Buying cost of what each sale line sold, by item: the quantity taken from each purchase line (same item, same unit,
- * oldest first) at that line's price per unit. A purchase line gives up at most the quantity it had, in sale order,
- * so quantity sold beyond what was bought (older sales put it on the newest lot) carries no cost. Stock added by
- * hand and lines sold without stock carry no cost. Rows: (sale_item_id, cost); join on sale_items.id.
+ * Buying cost of each allocation, by item: the quantity taken from a purchase line (same item, same unit, oldest
+ * first) at that line's price per unit. A purchase line gives up at most the quantity it had, in sale order, so
+ * quantity sold beyond what was bought (older sales put it on the newest lot) carries no cost. Allocations without a
+ * quantity (another item's money) and stock added by hand carry no cost.
+ * Rows: (sale_item_id, bill_item_id, qty, amount, cost).
  */
-const SALE_COST = sql`(
-  select x.sale_item_id, sum(x.cost) as cost from (
-    select a.sale_item_id,
-           greatest(0, least(a.qty, i.qty - (sum(a.qty) over (partition by a.bill_item_id order by s.sale_date, s.id, a.id) - a.qty)))
-             * i.amount / nullif(i.qty, 0) as cost
-    from sale_allocations a join bill_items i on i.id = a.bill_item_id
-      join sale_items si on si.id = a.sale_item_id join sales s on s.id = si.sale_id
-    where a.qty is not null
-  ) x group by x.sale_item_id
+const ALLOC_COST = sql`(
+  select a.sale_item_id, a.bill_item_id, a.qty, a.amount,
+         coalesce(greatest(0, least(a.qty, i.qty - (sum(a.qty) over (partition by a.bill_item_id order by s.sale_date, s.id, a.id) - a.qty)))
+           * i.amount / nullif(i.qty, 0), 0) as cost
+  from sale_allocations a join bill_items i on i.id = a.bill_item_id
+    join sale_items si on si.id = a.sale_item_id join sales s on s.id = si.sale_id
 )`;
 
+/** Buying cost of what each sale line sold. Rows: (sale_item_id, cost); join on sale_items.id. */
+const SALE_COST = sql`(select c.sale_item_id, sum(c.cost) as cost from ${ALLOC_COST} c group by c.sale_item_id)`;
+
+/** Inclusive Bangkok calendar-day range; null = open ended. */
 export type DayRange = { from: string | null; to: string | null };
 
 const inRange = (col: SQL, r: DayRange) =>
@@ -327,40 +335,6 @@ export async function getDaily(from: string, to: string) {
 }
 
 /** Per item: quantities and money bought / sold inside the range. */
-export async function getItemReport(r: DayRange) {
-  const rows = await db.execute<Record<string, unknown>>(sql`
-    with m as (
-      select bi.product_id, bi.title, bi.unit_name, bi.qty as buy_qty, bi.amount as buy_amount, 0 as sell_qty, 0 as sell_amount, 0 as sell_cost
-      from bill_items bi join bills b on b.id = bi.bill_id where ${inRange(sql`b.bill_date`, r)}
-      union all
-      select si.product_id, si.title, si.unit_name, 0, 0, si.qty, si.amount, coalesce(c.cost, 0)
-      from sale_items si join sales s on s.id = si.sale_id left join ${SALE_COST} c on c.sale_item_id = si.id where ${inRange(sql`s.sale_date`, r)}
-    )
-    select ${ITEM_KEY} as key, max(m.product_id) as product_id, max(m.title) as title, max(m.unit_name) as unit_name,
-           sum(buy_qty) as buy_qty, sum(buy_amount) as buy_amount, sum(sell_qty) as sell_qty, sum(sell_amount) as sell_amount, sum(sell_cost) as sell_cost
-    from m group by 1 order by sum(buy_amount) + sum(sell_amount) desc
-  `);
-  // lines typed by hand with a catalogue item's name count as that item; keep the order (biggest first)
-  const products = await getProducts();
-  const norm = (t: string) => t.toLowerCase().replace(/\s+/g, "");
-  const byTitle = new Map(products.map((p) => [norm(p.title), p]));
-  const byId = new Map(products.map((p) => [p.id, p]));
-  const m = new Map<string, { key: string; title: string; unitName: string | null; buyQty: number; buyAmount: number; sellQty: number; sellAmount: number; sellCost: number }>();
-  for (const x of rows) {
-    const p = x.product_id ? byId.get(x.product_id as number) : byTitle.get(norm(x.title as string));
-    const unitName = x.unit_name as string | null;
-    const key = `${p ? `p${p.id}` : (x.key as string).split("|")[0]}|${unitName ?? ""}`;
-    const r = m.get(key) ?? { key, title: p?.title ?? (x.title as string), unitName, buyQty: 0, buyAmount: 0, sellQty: 0, sellAmount: 0, sellCost: 0 };
-    r.buyQty = round3(r.buyQty + Number(x.buy_qty));
-    r.buyAmount = round2(r.buyAmount + Number(x.buy_amount));
-    r.sellQty = round3(r.sellQty + Number(x.sell_qty));
-    r.sellAmount = round2(r.sellAmount + Number(x.sell_amount));
-    r.sellCost = round2(r.sellCost + Number(x.sell_cost));
-    m.set(key, r);
-  }
-  return [...m.values()];
-}
-
 export async function getAttachments(target: { billId: number } | { saleId: number }) {
   const col = "billId" in target ? schema.attachments.billId : schema.attachments.saleId;
   const id = "billId" in target ? target.billId : target.saleId;
@@ -436,75 +410,129 @@ export type ProductSummaryRow = {
   costLeft: number;
 };
 
+export type SummaryFilter = DayRange & { lot?: number | null };
+
+/** Bought / added / sold per item line as grouped by product (or typed title) and unit, for a range and lot. */
+async function summaryTotals(f: SummaryFilter) {
+  const lot = f.lot ?? null;
+  const key = (prefix: string) =>
+    sql.raw(`${prefix}.product_id, min(${prefix}.title) as title, ${prefix}.unit_name,
+      case when ${prefix}.product_id is null then lower(regexp_replace(${prefix}.title, '\\s+', '', 'g')) end as tkey`);
+  const group = (prefix: string) => sql.raw(`group by ${prefix}.product_id, tkey, ${prefix}.unit_name`);
+  return Promise.all([
+    db.execute<Record<string, unknown>>(sql`
+      select ${key("i")}, sum(i.qty) as qty, sum(i.amount) as amount
+      from bill_items i join bills b on b.id = i.bill_id
+      where ${inRange(sql`b.bill_date`, f)} ${lot ? sql`and b.id = ${lot}` : sql``}
+      ${group("i")}`),
+    lot
+      ? // sold out of this lot: what its lines gave up
+        db.execute<Record<string, unknown>>(sql`
+          select ${key("si")}, coalesce(sum(c.qty), 0) as qty, sum(c.amount) as amount, sum(c.cost) as cost
+          from ${ALLOC_COST} c join bill_items i on i.id = c.bill_item_id join sale_items si on si.id = c.sale_item_id
+            join sales s on s.id = si.sale_id
+          where i.bill_id = ${lot} and ${inRange(sql`s.sale_date`, f)}
+          ${group("si")}`)
+      : db.execute<Record<string, unknown>>(sql`
+          select ${key("si")}, sum(si.qty) as qty, sum(si.amount) as amount, coalesce(sum(c.cost), 0) as cost
+          from sale_items si join sales s on s.id = si.sale_id left join ${SALE_COST} c on c.sale_item_id = si.id
+          where ${inRange(sql`s.sale_date`, f)}
+          ${group("si")}`),
+    lot
+      ? Promise.resolve([] as Record<string, unknown>[])
+      : db.execute<Record<string, unknown>>(sql`
+          select ${key("st")}, sum(st.qty) as qty
+          from stock_ins st where ${inRange(sql`st.created_at`, f)}
+          ${group("st")}`),
+  ]);
+}
+
 /**
- * All-time buying / selling / profit / on hand per item and unit (ประเภทสินค้า), not per lot. Grouped by main
+ * Buying / selling / profit per item and unit (ประเภทสินค้า), not per lot, for a date range and optionally one lot
+ * (what it bought and what was sold out of it). On hand and its cost are as of now (all dates). Grouped by main
  * category in catalogue order; items not in the catalogue (typed by hand) come last.
  */
-export async function getProductSummary() {
+export async function getProductSummary(f: SummaryFilter = { from: null, to: null }) {
   const norm = (t: string) => t.toLowerCase().replace(/\s+/g, "");
-  const totals = (q: SQL) => db.execute<Record<string, unknown>>(q);
-  const [products, bought, sold, added] = await Promise.all([
+  const dated = !!(f.from || f.to);
+  const [products, ranged, current] = await Promise.all([
     getProducts(),
-    totals(sql`select product_id, min(title) as title, unit_name, sum(qty) as qty, sum(amount) as amount, 0 as cost,
-                      case when product_id is null then lower(regexp_replace(title, '\s+', '', 'g')) end as tkey
-               from bill_items group by product_id, tkey, unit_name`),
-    totals(sql`select si.product_id, min(si.title) as title, si.unit_name, sum(si.qty) as qty, sum(si.amount) as amount,
-                      coalesce(sum(c.cost), 0) as cost,
-                      case when si.product_id is null then lower(regexp_replace(si.title, '\s+', '', 'g')) end as tkey
-               from sale_items si left join ${SALE_COST} c on c.sale_item_id = si.id group by si.product_id, tkey, si.unit_name`),
-    totals(sql`select product_id, min(title) as title, unit_name, sum(qty) as qty, 0 as amount, 0 as cost,
-                      case when product_id is null then lower(regexp_replace(title, '\s+', '', 'g')) end as tkey
-               from stock_ins group by product_id, tkey, unit_name`),
+    summaryTotals(f),
+    dated ? summaryTotals({ from: null, to: null, lot: f.lot }) : null,
   ]);
 
   // lines typed by hand with a catalogue item's name count as that item (as the sale form matches them)
   const byTitle = new Map(products.map((p) => [norm(p.title), p.id]));
-  const m = new Map<string, ProductSummaryRow>();
-  const row = (x: Record<string, unknown>) => {
-    const title = x.title as string;
-    const unitName = x.unit_name as string | null;
-    const productId = (x.product_id as number | null) ?? byTitle.get(norm(title)) ?? null;
-    const k = `${productId ? `p${productId}` : `t${norm(title)}`}|${unitName ?? ""}`;
-    let r = m.get(k);
-    if (!r) {
-      r = { key: k, productId, title, unitName, boughtQty: 0, boughtAmount: 0, addedQty: 0, soldQty: 0, soldAmount: 0, soldCost: 0, profit: 0, onHand: 0, costLeft: 0 };
-      m.set(k, r);
+  const build = ([bought, sold, added]: Record<string, unknown>[][]) => {
+    const m = new Map<string, ProductSummaryRow>();
+    const row = (x: Record<string, unknown>) => {
+      const title = x.title as string;
+      const unitName = x.unit_name as string | null;
+      const productId = (x.product_id as number | null) ?? byTitle.get(norm(title)) ?? null;
+      const k = `${productId ? `p${productId}` : `t${norm(title)}`}|${unitName ?? ""}`;
+      let r = m.get(k);
+      if (!r) {
+        r = { key: k, productId, title, unitName, boughtQty: 0, boughtAmount: 0, addedQty: 0, soldQty: 0, soldAmount: 0, soldCost: 0, profit: 0, onHand: 0, costLeft: 0 };
+        m.set(k, r);
+      }
+      return r;
+    };
+    for (const x of bought) {
+      const r = row(x);
+      r.boughtQty = round3(r.boughtQty + Number(x.qty));
+      r.boughtAmount = round2(r.boughtAmount + Number(x.amount));
     }
-    return r;
+    for (const x of added) {
+      const r = row(x);
+      r.addedQty = round3(r.addedQty + Number(x.qty));
+    }
+    for (const x of sold) {
+      const r = row(x);
+      r.soldQty = round3(r.soldQty + Number(x.qty));
+      r.soldAmount = round2(r.soldAmount + Number(x.amount));
+      r.soldCost = round2(r.soldCost + Number(x.cost));
+    }
+    for (const r of m.values()) {
+      r.profit = round2(r.soldAmount - r.soldCost);
+      r.onHand = Math.max(0, round3(r.boughtQty + r.addedQty - r.soldQty));
+      r.costLeft = Math.max(0, round2(r.boughtAmount - r.soldCost));
+    }
+    return m;
   };
-  for (const x of bought) {
-    const r = row(x);
-    r.boughtQty = round3(r.boughtQty + Number(x.qty));
-    r.boughtAmount = round2(r.boughtAmount + Number(x.amount));
-  }
-  for (const x of added) {
-    const r = row(x);
-    r.addedQty = round3(r.addedQty + Number(x.qty));
-  }
-  for (const x of sold) {
-    const r = row(x);
-    r.soldQty = round3(r.soldQty + Number(x.qty));
-    r.soldAmount = round2(r.soldAmount + Number(x.amount));
-    r.soldCost = round2(r.soldCost + Number(x.cost));
-  }
-  for (const r of m.values()) {
-    r.profit = round2(r.soldAmount - r.soldCost);
-    r.onHand = Math.max(0, round3(r.boughtQty + r.addedQty - r.soldQty));
-    r.costLeft = Math.max(0, round2(r.boughtAmount - r.soldCost));
+  const m = build(ranged);
+  if (current) {
+    const now = build(current);
+    for (const r of m.values()) {
+      const c = now.get(r.key);
+      r.onHand = c?.onHand ?? 0;
+      r.costLeft = c?.costLeft ?? 0;
+    }
   }
 
   const byProduct = new Map(products.map((p, i) => [p.id, { p, i }]));
-  const groups = new Map<string, { name: string; order: number; rows: (ProductSummaryRow & { order: number })[] }>();
+  const groups = new Map<string, { name: string; order: number; rows: (ProductSummaryRow & { order: number; group: string })[] }>();
   for (const r of m.values()) {
     const hit = r.productId !== null ? byProduct.get(r.productId) : undefined;
     const name = hit ? hit.p.mainName : "อื่นๆ (ไม่อยู่ในรายการสินค้า)";
     const order = hit ? hit.i : Number.MAX_SAFE_INTEGER;
     const g = groups.get(name) ?? { name, order, rows: [] };
     g.order = Math.min(g.order, order);
-    g.rows.push({ ...r, title: hit ? hit.p.title : r.title, order });
+    g.rows.push({ ...r, title: hit ? hit.p.title : r.title, order, group: name });
     groups.set(name, g);
   }
   return [...groups.values()]
     .sort((a, b) => a.order - b.order)
     .map((g) => ({ name: g.name, rows: g.rows.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title, "th") || (a.unitName ?? "").localeCompare(b.unitName ?? "", "th")) }));
+}
+
+/** Choices for the filter bar: catalogue items (by category) and every lot, newest first. */
+export async function getFilterOptions() {
+  const [products, lots] = await Promise.all([
+    getProducts(),
+    db.execute<{ id: number; lot_no: string; customer_name: string | null }>(sql`select id, lot_no, customer_name from bills order by bill_date desc, id desc limit 500`),
+  ]);
+  return {
+    products: products.map((p) => ({ id: p.id, title: p.title, group: p.subName ? `${p.mainName} › ${p.subName}` : p.mainName, unitName: p.unitName })),
+    lots: lots.map((l) => ({ id: l.id, lotNo: l.lot_no, customerName: l.customer_name })),
+  };
 }
