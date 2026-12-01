@@ -7,24 +7,20 @@ import { getCustomers, getSellProducts, getSourceOptions, getStockSources } from
 
 export const metadata = { title: "ขายออก" };
 
-export default async function NewSalePage({ searchParams }: { searchParams: Promise<{ lot?: string }> }) {
-  const [products, sources, stock, customers, settings, sp, units] = await Promise.all([
+export default async function NewSalePage() {
+  const [products, sources, stock, customers, settings, units] = await Promise.all([
     getSellProducts(),
     getSourceOptions(),
     getStockSources(),
     getCustomers(),
-   
     getSettings(),
-    searchParams,
     getUnits(),
   ]);
-  // opened from a lot page: start the first line on that lot
-  const first = sp.lot ? sources.find((s) => String(s.lotId) === sp.lot) : undefined;
   return (
     <>
       <TradeForm
         title="ขายออก / รายรับ"
-        description="เลือกสินค้า กรอกจำนวน แล้วระบบบอกว่าตัดจาก LOT ไหนบ้าง (LOT เก่าก่อน · FIFO) · สินค้าหน่วย กก. ตัดอัตโนมัติ ส่วน ชิ้น/เครื่อง เลือก LOT เองได้"
+        description="ขายตามประเภทสินค้า: เลือกสินค้า กรอกจำนวน แล้วระบบตัดจาก LOT เก่าก่อน (FIFO) และบอกว่าตัดจาก LOT ไหนบ้าง"
         mode="sell"
         products={products}
         sources={sources}
@@ -37,7 +33,7 @@ export default async function NewSalePage({ searchParams }: { searchParams: Prom
           date: bangkokToday(),
           paymentMethod: "cash",
           note: "",
-          rows: first ? [{ lotId: first.lotId, sourceItemId: sources.filter((s) => s.lotId === first.lotId).length === 1 ? first.id : null, productId: null, title: "", unitName: "", qty: "", unitPrice: "" }] : [],
+          rows: [],
         }}
       />
     </>

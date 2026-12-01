@@ -11,7 +11,7 @@ import { allocate, sameItem, toAllocSources } from "@/lib/allocate";
 import { saveSale } from "@/lib/trade-actions";
 import type { Customer, SourceOption, StockSource } from "@/lib/trade-queries";
 import { fmtPrice } from "@/lib/trend";
-import { isWeight, qtyDecimals } from "@/lib/units";
+import { qtyDecimals } from "@/lib/units";
 import type { ShopSettings } from "@/lib/types";
 import { DocPreview } from "./doc-preview";
 import { SlipField } from "./slips";
@@ -262,8 +262,10 @@ export function TradeForm({
 
   const pickItem = (row: Row, o: TradeOption) => {
     patch(row.key, {
-      // weight is always sold first-in-first-out; other items start that way too (a lot can be picked after)
-      ...((isWeight(o.unitName) || !row.title.trim()) && { sourceItemId: null, lotId: null, auto: true }),
+      // sold by item type: always first-in-first-out (oldest lot first)
+      sourceItemId: null,
+      lotId: null,
+      auto: true,
       qty: sanitizePriceInput(row.qty, qtyDecimals(o.unitName)),
       productId: o.productId,
       title: o.title,
@@ -379,7 +381,7 @@ export function TradeForm({
               patch(r.key, {
                 unitName: e.target.value,
                 qty: sanitizePriceInput(r.qty, qtyDecimals(e.target.value)),
-                ...(selling && isWeight(e.target.value) && { auto: true, lotId: null, sourceItemId: null }),
+                ...(selling && { auto: true, lotId: null, sourceItemId: null }),
               })
             }
             aria-label={`หน่วย แถวที่ ${i + 1}`}
@@ -423,37 +425,24 @@ export function TradeForm({
     const src = r.sourceItemId ? sourceById.get(r.sourceItemId) : undefined;
     const lot = !src && r.lotId ? lots.get(r.lotId) : undefined;
     const auto = isAuto(r);
-    const weight = isWeight(r.unitName);
     const parts = plan[i] ?? [];
     const qty = num(r.qty) || 0;
     const value = src ? `item:${src.id}` : lot ? `lot:${lot.id}` : auto ? "auto" : "";
     return (
       <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 pl-[2.25rem] text-xs sm:pl-[3rem]">
         <span className="shrink-0 text-slate-500">ตัดจาก</span>
-        {weight && auto ? (
+        {auto ? (
           <span className="rounded-md bg-brand-50 px-1.5 py-0.5 font-medium text-brand-700">FIFO · LOT เก่าก่อน (อัตโนมัติ)</span>
         ) : (
-          <select
-            value={value}
-            onChange={(e) => setSource(r, e.target.value)}
-            aria-label={`ตัดจาก แถวที่ ${i + 1}`}
-            className="h-8 max-w-full min-w-0 flex-1 rounded-lg border border-brand-200 bg-white px-1.5 text-xs font-medium text-ink-900 outline-none focus:border-brand-500 sm:max-w-md sm:flex-none"
-          >
-            <option value="auto">FIFO · LOT เก่าก่อน (อัตโนมัติ)</option>
-            <option value="">ไม่ตัดจาก LOT ใด</option>
-            {[...lots.values()].map((l) => (
-              <optgroup key={l.id} label={[l.lotNo, l.customerName].filter(Boolean).join(" · ")}>
-                <option value={`lot:${l.id}`}>
-                  {l.lotNo} ทั้ง LOT
-                </option>
-                {l.items.map((s) => (
-                  <option key={s.id} value={`item:${s.id}`}>
-                    {s.title} · มี {fmtQty(Math.max(0, s.qtyLeft))} {s.unitName ?? ""}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
+          // older sales keep the lot / line they were saved with until switched to FIFO
+          <>
+            <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">
+              {src ? `${src.lotNo} · ${src.title}` : lot ? `${lot.lotNo} ทั้ง LOT` : "ไม่ตัดจาก LOT ใด"} (ตามที่บันทึกไว้)
+            </span>
+            <button type="button" onClick={() => setSource(r, "auto")} className="font-medium text-brand-700 hover:underline">
+              เปลี่ยนเป็น FIFO
+            </button>
+          </>
         )}
         {!qty && availBadge(available({ productId: r.productId, title: r.title, unitName: r.unitName.trim() || null }))}
         {qty > 0 && (

@@ -28,8 +28,8 @@ export default async function LotPage({ params }: { params: Promise<{ id: string
               <ReceiptText className="size-4" /> รายการรับซื้อ / บิล
             </Link>
             {!lot.closed && (
-              <Link href={`/sales/new?lot=${lot.id}`} className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-brand-500 px-4 text-sm font-medium text-white shadow-sm hover:bg-brand-600">
-                <HandCoins className="size-4" /> ขายจาก LOT นี้
+              <Link href="/sales/new" className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-brand-500 px-4 text-sm font-medium text-white shadow-sm hover:bg-brand-600">
+                <HandCoins className="size-4" /> ขายออก
               </Link>
             )}
           </>
