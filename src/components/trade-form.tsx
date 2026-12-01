@@ -193,10 +193,8 @@ export function TradeForm({
         allocSources,
       )
     : [];
-  const usedBySource = new Map<number, number>();
   const qtyBySource = new Map<number, number>();
   for (const a of plan.flat()) {
-    usedBySource.set(a.sourceId, (usedBySource.get(a.sourceId) ?? 0) + a.amount);
     if (a.qty !== null) qtyBySource.set(a.sourceId, (qtyBySource.get(a.sourceId) ?? 0) + a.qty);
   }
   const [closeLots, setCloseLots] = useState<number[]>([]);
@@ -206,7 +204,6 @@ export function TradeForm({
     .filter((l) => !!l)
     .map((l) => ({
       ...l,
-      after: Math.round((l.remaining - l.items.reduce((t, it) => t + (usedBySource.get(it.id) ?? 0), 0)) * 100) / 100,
       qtyAfter: l.items.reduce((t, it) => t + Math.max(0, it.qtyLeft - (qtyBySource.get(it.id) ?? 0)), 0),
     }));
 
@@ -412,6 +409,15 @@ export function TradeForm({
     </div>
   );
 
+  /** Selling: buying cost of what a row sells — quantity of the same item at each purchase line's price per unit. */
+  const rowCost = (parts: { sourceId: number; qty: number | null }[]) =>
+    Math.round(
+      parts.reduce((t, p) => {
+        const s = p.sourceId > 0 && p.qty !== null ? sourceById.get(p.sourceId) : undefined;
+        return t + (s && s.qty ? (p.qty! * s.cost) / s.qty : 0);
+      }, 0) * 100,
+    ) / 100;
+
   /** Selling: which lots the row is deducted from (from the quantity typed), and what is left after saving. */
   const renderSource = (r: Row, i: number) => {
     const src = r.sourceItemId ? sourceById.get(r.sourceItemId) : undefined;
@@ -434,15 +440,15 @@ export function TradeForm({
             className="h-8 max-w-full min-w-0 flex-1 rounded-lg border border-brand-200 bg-white px-1.5 text-xs font-medium text-ink-900 outline-none focus:border-brand-500 sm:max-w-md sm:flex-none"
           >
             <option value="auto">FIFO · LOT เก่าก่อน (อัตโนมัติ)</option>
-            <option value="">ไม่ผูก LOT (ไม่หักทุน LOT ใด)</option>
+            <option value="">ไม่ตัดจาก LOT ใด</option>
             {[...lots.values()].map((l) => (
               <optgroup key={l.id} label={[l.lotNo, l.customerName].filter(Boolean).join(" · ")}>
                 <option value={`lot:${l.id}`}>
-                  {l.lotNo} ทั้ง LOT · ทุนเหลือ {fmtMoney(l.remaining)}
+                  {l.lotNo} ทั้ง LOT
                 </option>
                 {l.items.map((s) => (
                   <option key={s.id} value={`item:${s.id}`}>
-                    {s.title} · มี {fmtQty(Math.max(0, s.qtyLeft))} {s.unitName ?? ""} · ทุนเหลือ {fmtMoney(s.remaining)}
+                    {s.title} · มี {fmtQty(Math.max(0, s.qtyLeft))} {s.unitName ?? ""}
                   </option>
                 ))}
               </optgroup>
@@ -454,9 +460,9 @@ export function TradeForm({
           <span className="basis-full text-slate-500">
             {parts.length === 0 ? (
               value === "" ? (
-                <>ขายไม่ผูก LOT (นับเข้ากำไร/ขาดทุนรวม)</>
+                <>ไม่ตัดจาก LOT ใด · ไม่มีทุน</>
               ) : (
-                <>ไม่มีสินค้านี้ใน LOT ที่เปิดอยู่ → <b className="text-slate-700">ขายไม่ผูก LOT</b> (นับเข้ากำไร/ขาดทุนรวม)</>
+                <>ไม่มีสินค้านี้ใน LOT ที่เปิดอยู่ · ไม่มีทุน</>
               )
             ) : (
               parts.map((p) => {
@@ -467,13 +473,12 @@ export function TradeForm({
                     <span key={p.sourceId} className="mr-3 inline-block">
                       <b className="text-slate-700">สต็อกที่เติม</b>{" "}
                       <span className="tabular-nums">
-                        {fmtQty(p.qty ?? 0)} {st.unitName} ({qtyAfter < 0 ? <span className="text-accent-600">เกินที่มี {fmtQty(-qtyAfter)}</span> : `เหลือ ${fmtQty(qtyAfter)}`})
+                        {fmtQty(p.qty ?? 0)} {st.unitName} ({qtyAfter < 0 ? `ขายเกินที่มี ${fmtQty(-qtyAfter)}` : `เหลือ ${fmtQty(qtyAfter)}`})
                       </span>
                     </span>
                   );
                 }
                 const s = sourceById.get(p.sourceId)!;
-                const costAfter = Math.round((s.remaining - (usedBySource.get(s.id) ?? 0)) * 100) / 100;
                 const qtyAfter = Math.round((s.qtyLeft - (qtyBySource.get(s.id) ?? 0)) * 1000) / 1000;
                 return (
                   <span key={p.sourceId} className="mr-3 inline-block">
@@ -481,16 +486,25 @@ export function TradeForm({
                     {s.title !== r.title && <span> {s.title}</span>}{" "}
                     {p.qty !== null ? (
                       <span className="tabular-nums">
-                        {fmtQty(p.qty)} {s.unitName} ({qtyAfter < 0 ? <span className="text-accent-600">เกินที่ซื้อ {fmtQty(-qtyAfter)}</span> : `เหลือ ${fmtQty(qtyAfter)}`})
+                        {fmtQty(p.qty)} {s.unitName} ({qtyAfter < 0 ? `ขายเกินที่ซื้อ ${fmtQty(-qtyAfter)}` : `เหลือ ${fmtQty(qtyAfter)}`})
                       </span>
                     ) : (
-                      <span className="tabular-nums">หักทุน {fmtMoney(p.amount)}</span>
+                      <span>(ของคนละประเภท ไม่นับทุน)</span>
                     )}
-                    {" · "}ทุนเหลือ{" "}
-                    {costAfter >= 0 ? <b className="text-slate-700 tabular-nums">{fmtMoney(costAfter)}</b> : <b className="text-up">กำไร +{fmtMoney(-costAfter)}</b>}
                   </span>
                 );
               })
+            )}
+            {parts.length > 0 && parts.every((p) => p.qty !== null) && qty - parts.reduce((t, p) => t + (p.qty ?? 0), 0) > 0.0005 && (
+              <span className="mr-1 inline-block tabular-nums">
+                + เกินที่มี {fmtQty(Math.round((qty - parts.reduce((t, p) => t + (p.qty ?? 0), 0)) * 1000) / 1000)} {r.unitName} (ไม่มีทุน)
+              </span>
+            )}
+            {amountOf(r) > 0 && (
+              <span className="ml-1 inline-block tabular-nums">
+                · ทุน {fmtMoney(rowCost(parts))} · กำไร{" "}
+                <b className={amountOf(r) - rowCost(parts) < 0 ? "text-accent-600" : "text-up"}>{fmtMoney(amountOf(r) - rowCost(parts))}</b>
+              </span>
             )}
           </span>
         )}
@@ -593,8 +607,7 @@ export function TradeForm({
                 <li key={l.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
                   <span className="text-slate-500">
                     <b className="text-slate-700 tabular-nums">{l.lotNo}</b>
-                    {l.customerName && ` · ${l.customerName}`} · ทุนคงเหลือ {fmtMoney(l.remaining)} → หลังบันทึก{" "}
-                    {l.after >= 0 ? <b className="text-slate-700 tabular-nums">{fmtMoney(l.after)}</b> : <b className="text-up">คืนทุนแล้ว กำไร +{fmtMoney(-l.after)}</b>}
+                    {l.customerName && ` · ${l.customerName}`}
                     {l.qtyAfter <= 0 && <span className="ml-1 rounded bg-amber-50 px-1 text-amber-700">ของหมดแล้ว</span>}
                   </span>
                   <label className="flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
@@ -671,6 +684,12 @@ export function TradeForm({
             <div className="text-4xl font-bold tabular-nums">
               {fmtMoney(total)} <span className="text-base font-normal text-white/60">บาท</span>
             </div>
+            {selling && total > 0 && (
+              <div className="mt-1 text-sm text-white/70 tabular-nums">
+                ทุน {fmtMoney(rows.reduce((t, _, i) => t + rowCost(plan[i] ?? []), 0))} · กำไร{" "}
+                <b className="text-white">{fmtMoney(total - rows.reduce((t, _, i) => t + rowCost(plan[i] ?? []), 0))}</b>
+              </div>
+            )}
           </div>
           <Button type="button" variant="secondary" onClick={() => setPreview(true)} className="w-full">
             <Eye className="size-4" /> ดูตัวอย่าง{selling ? "ใบขาย" : "บิล"} A5

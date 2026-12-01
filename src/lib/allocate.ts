@@ -49,7 +49,7 @@ export const sameItem = (s: AllocSource, l: Pick<AllocLine, "productId" | "title
  * - lot without a picked line → the same item in that lot by quantity (as below), otherwise the lot's
  *   lines in order, each up to its cost left; anything beyond goes on the last line
  * - auto line → spread over the same item in open lots, oldest first, by quantity left; anything beyond
- *   what is left goes on the newest of them. Same name in another unit → the oldest one with cost left.
+ *   what is left is not allocated (sold with no cost). Same name in another unit → the oldest one with cost left.
  *   Not found in any lot → no allocation (sold without a lot).
  */
 export function allocate(lines: AllocLine[], sources: AllocSource[]): Alloc[][] {
@@ -115,16 +115,11 @@ export function allocate(lines: AllocLine[], sources: AllocSource[]): Alloc[][] 
         }
         if (rest <= 0) break;
       }
-      if (rest > 0) {
-        const last = same.at(-1)!.id;
-        const p = parts.find((x) => x.id === last);
-        if (p) p.qty = round(p.qty + rest, 3);
-        else parts.push({ id: last, qty: rest });
-      }
+      // selling more than is on hand is allowed; the extra has no purchase (no cost) behind it and stays unallocated
       const unitPrice = line.amount / line.qty;
       let money = line.amount;
       return parts.map((p, i) => {
-        const amount = i === parts.length - 1 ? round(money, 2) : round(p.qty * unitPrice, 2);
+        const amount = i === parts.length - 1 && rest <= 0 ? round(money, 2) : round(p.qty * unitPrice, 2);
         money -= amount;
         return take(p.id, p.qty, amount);
       });

@@ -12,7 +12,7 @@ export default async function UnitsPage() {
     <>
       <PageHeader
         title="หน่วยนับ"
-        description="รายการใหม่ใช้ 3 หน่วย · กก. ใส่ทศนิยมได้ 2 ตำแหน่ง และตอนขายตัดน้ำหนักจาก LOT เก่าก่อน (FIFO) ให้อัตโนมัติ · ชิ้น / เครื่อง เป็นจำนวนเต็ม"
+        description="หน่วยหลัก 3 แบบ · กก. ใส่ทศนิยมได้ 2 ตำแหน่ง และตอนขายตัดน้ำหนักจาก LOT เก่าก่อน (FIFO) ให้อัตโนมัติ · ชิ้น / เครื่อง เป็นจำนวนเต็ม · หน่วยอื่นที่มีอยู่ยังใช้ได้ตามเดิม"
       />
       <Card className="max-w-xl divide-y divide-slate-100">
         {current.map((u) => (
@@ -26,7 +26,7 @@ export default async function UnitsPage() {
       </Card>
       {legacy.length > 0 && (
         <Card className="mt-4 max-w-xl p-4 text-sm text-slate-500">
-          <div className="mb-1 font-medium text-slate-700">หน่วยเดิม (เก็บไว้กับข้อมูลเก่า ไม่มีให้เลือกในรายการใหม่)</div>
+          <div className="mb-1 font-medium text-slate-700">หน่วยอื่น (ยังเลือกใช้ได้ตามเดิม)</div>
           {legacy.map((u) => `${u.name} (${u.productCount} สินค้า)`).join(" · ")}
         </Card>
       )}

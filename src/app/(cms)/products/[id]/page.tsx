@@ -1,5 +1,4 @@
 import { eq } from "drizzle-orm";
-import { UNITS } from "@/lib/units";
 import { notFound } from "next/navigation";
 import { db, schema } from "@/db";
 import { PageHeader } from "@/components/ui";
@@ -23,7 +22,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
       <PageHeader title="แก้ไขสินค้า" description={p.title} />
       <ProductForm
         tree={tree}
-        units={units.filter((u) => (UNITS as readonly string[]).includes(u.name) || u.id === p.unitId)}
+        units={units}
         initial={{
           id: p.id,
           title: p.title,

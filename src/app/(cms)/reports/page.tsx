@@ -86,18 +86,13 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
 
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
         <Stat label="ซื้อเข้า" value={totals.buyAmount} sub={`${totals.buyCount} รายการ · เงินสด ${fmtMoney(totals.buyCash)} · โอน ${fmtMoney(totals.buyAmount - totals.buyCash)}`} />
-        <Stat label="ขายออก / รายรับ" value={totals.sellAmount} sub={`${totals.sellCount} รายการ · ไม่ผูก LOT ${fmtMoney(totals.unlinkedAmount)}`} />
+        <Stat label="ขายออก / รายรับ" value={totals.sellAmount} sub={`${totals.sellCount} รายการ`} />
+        <Stat label="ทุนของที่ขาย" value={totals.soldCost} sub="ราคารับซื้อของจำนวนที่ขายไป (ของที่ซื้อเข้าก่อน ขายก่อน)" />
         <Stat
-          label="กำไรจาก LOT ที่ปิดในช่วงนี้"
-          value={totals.closedProfit}
-          sub={`${totals.closedCount} LOT · ยอดขาย − ทุนของ LOT`}
-          tone={totals.closedProfit < 0 ? "bad" : undefined}
-        />
-        <Stat
-          label="กำไร / ขาดทุนรวม"
-          value={totals.closedProfit + totals.unlinkedAmount}
-          sub={`กำไร LOT ที่ปิด ${fmtMoney(totals.closedProfit)} + ขายไม่ผูก LOT ${fmtMoney(totals.unlinkedAmount)}`}
-          tone={totals.closedProfit + totals.unlinkedAmount < 0 ? "bad" : undefined}
+          label="กำไร / ขาดทุน (ตามประเภทสินค้า)"
+          value={totals.sellAmount - totals.soldCost}
+          sub="ยอดขาย − ทุนของที่ขาย · ไม่คิดตาม LOT"
+          tone={totals.sellAmount - totals.soldCost < 0 ? "bad" : undefined}
         />
         <Stat label="เงินสุทธิ (ขาย − ซื้อ)" value={totals.sellAmount - totals.buyAmount} sub="กระแสเงินในช่วงนี้" tone={totals.sellAmount - totals.buyAmount < 0 ? "bad" : undefined} />
       </div>
@@ -142,22 +137,23 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
         </Card>
 
         <Card className="overflow-x-auto">
-          <div className="border-b border-slate-100 px-4 py-3 text-sm font-semibold text-ink-900">แยกตามรายการ</div>
+          <div className="border-b border-slate-100 px-4 py-3 text-sm font-semibold text-ink-900">แยกตามประเภทสินค้า (และหน่วย)</div>
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
               <tr>
                 <th className="px-4 py-2">รายการ</th>
                 <th className="px-3 py-2 text-right">ซื้อเข้า</th>
-                <th className="px-4 py-2 text-right">ขายออก</th>
+                <th className="px-3 py-2 text-right">ขายออก</th>
+                <th className="px-4 py-2 text-right">กำไร</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {items.length === 0 && (
-                <tr><td colSpan={3} className="py-10 text-center text-slate-400">ไม่มีรายการในช่วงนี้</td></tr>
+                <tr><td colSpan={4} className="py-10 text-center text-slate-400">ไม่มีรายการในช่วงนี้</td></tr>
               )}
               {items.map((i) => (
                 <tr key={i.key}>
-                  <td className="px-4 py-2 font-medium text-slate-800">{i.title}</td>
+                  <td className="px-4 py-2 font-medium text-slate-800">{i.title}{i.unitName && <span className="ml-1 text-xs font-normal text-slate-400">({i.unitName})</span>}</td>
                   <td className="px-3 py-2 text-right tabular-nums">
                     {i.buyQty ? (
                       <>
@@ -166,11 +162,19 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                       </>
                     ) : <span className="text-slate-300">—</span>}
                   </td>
-                  <td className="px-4 py-2 text-right tabular-nums">
+                  <td className="px-3 py-2 text-right tabular-nums">
                     {i.sellQty ? (
                       <>
                         {fmtMoney(i.sellAmount)}
                         <div className="text-xs text-slate-400">{fmtQty(i.sellQty)} {i.unitName}</div>
+                      </>
+                    ) : <span className="text-slate-300">—</span>}
+                  </td>
+                  <td className={cn("px-4 py-2 text-right tabular-nums", i.sellAmount - i.sellCost < 0 && "text-accent-600")}>
+                    {i.sellQty ? (
+                      <>
+                        {fmtMoney(i.sellAmount - i.sellCost)}
+                        <div className="text-xs text-slate-400">ทุน {fmtMoney(i.sellCost)}</div>
                       </>
                     ) : <span className="text-slate-300">—</span>}
                   </td>

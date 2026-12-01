@@ -1,11 +1,10 @@
 import { ArrowDownToLine, ArrowUpFromLine, ChartColumn, HandCoins, Layers, Package, ReceiptText } from "lucide-react";
 import Link from "next/link";
 import { BuySellChart } from "@/components/buy-sell-chart";
-import { LotTable } from "@/components/lot-table";
 import { Card, cn } from "@/components/ui";
 import { addDays, bangkokToday, fmtBillNo, fmtMoney, fmtQty, fmtSaleNo, monthStart, weekStart } from "@/lib/bill";
 import { getBills } from "@/lib/queries";
-import { getDaily, getLots, getProductSummary, getSales, getTotals } from "@/lib/trade-queries";
+import { getDaily, getProductSummary, getSales, getTotals } from "@/lib/trade-queries";
 import { fmtDate } from "@/lib/trend";
 
 export const metadata = { title: "Dashboard" };
@@ -18,15 +17,16 @@ export default async function Dashboard() {
     { label: "เดือนนี้", from: monthStart(today), to: today },
     { label: "รวมทั้งหมด", from: null, to: null },
   ];
-  const [totals, daily, lots, bills, sales, byType] = await Promise.all([
+  const [totals, daily, bills, sales, byType] = await Promise.all([
     Promise.all(periods.map((p) => getTotals(p))),
     getDaily(addDays(today, -13), today),
-    getLots({ open: true }),
     getBills("", 5),
     getSales("", 5),
     getProductSummary(),
   ]);
-  const openRemaining = lots.reduce((s, l) => s + l.remaining, 0);
+  const all = byType.flatMap((g) => g.rows);
+  const profit = Math.round(all.reduce((t, r) => t + r.profit, 0) * 100) / 100;
+  const costLeft = Math.round(all.reduce((t, r) => t + r.costLeft, 0) * 100) / 100;
 
   return (
     <>
@@ -90,36 +90,44 @@ export default async function Dashboard() {
         {byType.length === 0 ? (
           <p className="px-4 py-6 text-center text-sm text-slate-400">ยังไม่มีการซื้อขาย</p>
         ) : (
-          <table className="w-full min-w-[40rem] text-sm">
+          <table className="w-full min-w-[48rem] text-sm">
             <thead>
               <tr className="text-xs text-slate-500">
-                <th className="px-4 py-2 text-left font-medium">สินค้า</th>
-                <th className="px-3 py-2 text-right font-medium">ซื้อเข้า</th>
+                <th className="px-4 py-2 text-left font-medium">สินค้า (หน่วย)</th>
+                <th className="px-3 py-2 text-right font-medium">ซื้อเข้า / ทุน</th>
                 <th className="px-3 py-2 text-right font-medium">ขายออก</th>
-                <th className="px-3 py-2 text-right font-medium">คงเหลือ</th>
-                <th className="px-4 py-2 text-right font-medium">ทุนคงเหลือ</th>
+                <th className="px-3 py-2 text-right font-medium">ทุนของที่ขาย</th>
+                <th className="px-3 py-2 text-right font-medium">กำไร</th>
+                <th className="px-4 py-2 text-right font-medium">คงเหลือ / ทุนคงเหลือ</th>
               </tr>
             </thead>
             {byType.map((g) => (
               <tbody key={g.name} className="border-t border-slate-100">
                 <tr>
-                  <td colSpan={5} className="bg-slate-50 px-4 py-1.5 text-xs font-semibold text-slate-600">{g.name}</td>
+                  <td colSpan={6} className="bg-slate-50 px-4 py-1.5 text-xs font-semibold text-slate-600">{g.name}</td>
                 </tr>
                 {g.rows.map((r) => (
                   <tr key={r.key} className="border-t border-slate-50">
-                    <td className="px-4 py-2 font-medium text-slate-800">{r.title}</td>
+                    <td className="px-4 py-2 font-medium text-slate-800">
+                      {r.title} {r.unitName && <span className="text-xs font-normal text-slate-400">({r.unitName})</span>}
+                    </td>
                     <td className="px-3 py-2 text-right tabular-nums">
-                      {r.boughtQty ? <>{fmtQty(r.boughtQty)} <span className="text-xs text-slate-400">{r.unitName}</span></> : <span className="text-slate-300">—</span>}
+                      {r.boughtQty || r.addedQty ? <>{fmtQty(r.boughtQty + r.addedQty)} <span className="text-xs text-slate-400">{r.unitName}</span></> : <span className="text-slate-300">—</span>}
                       {r.boughtAmount > 0 && <span className="block text-xs text-slate-400">{fmtMoney(r.boughtAmount)}</span>}
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">
                       {r.soldQty ? <>{fmtQty(r.soldQty)} <span className="text-xs text-slate-400">{r.unitName}</span></> : <span className="text-slate-300">—</span>}
                       {r.soldAmount > 0 && <span className="block text-xs text-slate-400">{fmtMoney(r.soldAmount)}</span>}
                     </td>
-                    <td className={cn("px-3 py-2 text-right font-semibold tabular-nums", r.onHand > 0 ? "text-brand-700" : "text-slate-400")}>
-                      {fmtQty(r.onHand)} <span className="text-xs font-normal text-slate-400">{r.unitName}</span>
+                    <td className="px-3 py-2 text-right tabular-nums text-slate-600">{r.soldQty ? fmtMoney(r.soldCost) : <span className="text-slate-300">—</span>}</td>
+                    <td className={cn("px-3 py-2 text-right font-semibold tabular-nums", r.profit < 0 ? "text-accent-600" : r.profit > 0 ? "text-up" : "text-slate-400")}>
+                      {r.soldQty ? `${r.profit > 0 ? "+" : ""}${fmtMoney(r.profit)}` : <span className="font-normal text-slate-300">—</span>}
                     </td>
-                    <td className="px-4 py-2 text-right tabular-nums text-slate-600">{r.costLeft > 0 ? fmtMoney(r.costLeft) : <span className="text-slate-300">—</span>}</td>
+                    <td className="px-4 py-2 text-right tabular-nums">
+                      <span className={cn("font-semibold", r.onHand > 0 ? "text-brand-700" : "text-slate-400")}>{fmtQty(r.onHand)}</span>{" "}
+                      <span className="text-xs text-slate-400">{r.unitName}</span>
+                      {r.costLeft > 0 && <span className="block text-xs text-slate-400">{fmtMoney(r.costLeft)}</span>}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -135,22 +143,19 @@ export default async function Dashboard() {
           </div>
           <BuySellChart data={daily} />
         </Card>
-        <Link href="/lots">
-          <Card className="h-full p-4 transition hover:ring-2 hover:ring-brand-200">
-            <div className="flex items-center gap-1.5 text-sm text-slate-500"><Package className="size-4" /> ทุนคงเหลือใน LOT ที่เปิดอยู่</div>
-            <div className="text-2xl font-bold text-ink-900 tabular-nums">{fmtMoney(openRemaining)}</div>
-            <div className="text-xs text-slate-400">{lots.length} LOT ยังขายไม่หมด · ซื้อเข้า − ขายไป (โดยประมาณ)</div>
-          </Card>
-        </Link>
+        <Card className="h-full space-y-3 p-4">
+          <div>
+            <div className="flex items-center gap-1.5 text-sm text-slate-500"><HandCoins className="size-4" /> กำไรรวม (ตามประเภทสินค้า)</div>
+            <div className={cn("text-2xl font-bold tabular-nums", profit < 0 ? "text-accent-600" : "text-ink-900")}>{fmtMoney(profit)}</div>
+            <div className="text-xs text-slate-400">ยอดขาย − ทุนของที่ขาย · ไม่คิดตาม LOT</div>
+          </div>
+          <div className="border-t border-slate-100 pt-3">
+            <div className="flex items-center gap-1.5 text-sm text-slate-500"><Package className="size-4" /> ทุนของคงเหลือ</div>
+            <div className="text-2xl font-bold text-ink-900 tabular-nums">{fmtMoney(costLeft)}</div>
+            <div className="text-xs text-slate-400">ราคารับซื้อของที่ยังไม่ได้ขาย</div>
+          </div>
+        </Card>
       </div>
-
-      <Card className="mb-5 overflow-x-auto">
-        <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
-          <span className="flex items-center gap-2 text-sm font-semibold text-ink-900"><Package className="size-4 text-slate-400" /> LOT ที่เปิดอยู่ · ซื้อเข้า / ขายไป / คงเหลือ</span>
-          <Link href="/lots" className="text-xs text-brand-600 hover:underline">ทั้งหมด</Link>
-        </div>
-        <LotTable lots={lots.slice(0, 15)} empty="ยังไม่มี LOT ที่เปิดอยู่" />
-      </Card>
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Card>

@@ -1,14 +1,14 @@
 import { TradeForm } from "@/components/trade-form";
-import { UNITS } from "@/lib/units";
+import { unitNames } from "@/lib/units";
 import { bangkokToday } from "@/lib/bill";
 import { emptyParty } from "@/lib/party";
-import { getBillProducts, getSettings } from "@/lib/queries";
+import { getBillProducts, getSettings, getUnits } from "@/lib/queries";
 import { getCustomers } from "@/lib/trade-queries";
 
 export const metadata = { title: "รับซื้อเข้า" };
 
 export default async function NewBillPage() {
-  const [products, customers, settings] = await Promise.all([getBillProducts(), getCustomers(), getSettings()]);
+  const [products, customers, settings, units] = await Promise.all([getBillProducts(), getCustomers(), getSettings(), getUnits()]);
   return (
     <>
       <TradeForm
@@ -17,7 +17,7 @@ export default async function NewBillPage() {
         mode="buy"
         products={products}
         customers={customers}
-        units={[...UNITS]}
+        units={unitNames(units)}
         settings={settings}
         initial={{ party: emptyParty(), date: bangkokToday(), paymentMethod: "cash", note: "", rows: [] }}
       />

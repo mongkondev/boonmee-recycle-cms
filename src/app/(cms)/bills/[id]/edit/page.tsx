@@ -1,21 +1,22 @@
 import { notFound } from "next/navigation";
-import { UNITS } from "@/lib/units";
+import { unitNames } from "@/lib/units";
 import { TradeForm } from "@/components/trade-form";
 import { bangkokDay, fmtBillNo } from "@/lib/bill";
 import { toParty } from "@/lib/party";
-import { getBill, getBillProducts, getSettings } from "@/lib/queries";
+import { getBill, getBillProducts, getSettings, getUnits } from "@/lib/queries";
 import { getAttachments, getCustomers } from "@/lib/trade-queries";
 
 export const metadata = { title: "แก้ไขรายการรับซื้อ" };
 
 export default async function EditBillPage({ params }: { params: Promise<{ id: string }> }) {
   const id = Number((await params).id);
-  const [bill, products, customers, settings] = await Promise.all([
+  const [bill, products, customers, settings, units] = await Promise.all([
     Number.isInteger(id) ? getBill(id) : null,
     getBillProducts(),
     getCustomers(),
    
     getSettings(),
+    getUnits(),
   ]);
   const slips = Number.isInteger(id) ? await getAttachments({ billId: id }) : [];
   if (!bill) notFound();
@@ -26,7 +27,7 @@ export default async function EditBillPage({ params }: { params: Promise<{ id: s
         mode="buy"
         products={products}
         customers={customers}
-        units={[...UNITS]}
+        units={unitNames(units)}
         settings={settings}
         initial={{
           id: bill.id,

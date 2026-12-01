@@ -1,14 +1,14 @@
 import { TradeForm } from "@/components/trade-form";
-import { UNITS } from "@/lib/units";
+import { unitNames } from "@/lib/units";
 import { bangkokToday } from "@/lib/bill";
 import { emptyParty } from "@/lib/party";
-import { getSettings } from "@/lib/queries";
+import { getSettings, getUnits } from "@/lib/queries";
 import { getCustomers, getSellProducts, getSourceOptions, getStockSources } from "@/lib/trade-queries";
 
 export const metadata = { title: "ขายออก" };
 
 export default async function NewSalePage({ searchParams }: { searchParams: Promise<{ lot?: string }> }) {
-  const [products, sources, stock, customers, settings, sp] = await Promise.all([
+  const [products, sources, stock, customers, settings, sp, units] = await Promise.all([
     getSellProducts(),
     getSourceOptions(),
     getStockSources(),
@@ -16,6 +16,7 @@ export default async function NewSalePage({ searchParams }: { searchParams: Prom
    
     getSettings(),
     searchParams,
+    getUnits(),
   ]);
   // opened from a lot page: start the first line on that lot
   const first = sp.lot ? sources.find((s) => String(s.lotId) === sp.lot) : undefined;
@@ -29,7 +30,7 @@ export default async function NewSalePage({ searchParams }: { searchParams: Prom
         sources={sources}
         stock={stock}
         customers={customers}
-        units={[...UNITS]}
+        units={unitNames(units)}
         settings={settings}
         initial={{
           party: emptyParty(),

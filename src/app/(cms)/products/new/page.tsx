@@ -14,7 +14,7 @@ export default async function NewProductPage({ searchParams }: { searchParams: P
       <PageHeader title="เพิ่มสินค้ารับซื้อ" />
       <ProductForm
         tree={tree}
-        units={units.filter((u) => (UNITS as readonly string[]).includes(u.name))}
+        units={units}
         initial={{
           title: "",
           description: "",
