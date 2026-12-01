@@ -1,4 +1,5 @@
 import { PageHeader } from "@/components/ui";
+import { UNITS } from "@/lib/units";
 import { getCategoryTree, getUnits } from "@/lib/queries";
 import { ProductForm } from "../product-form";
 
@@ -13,13 +14,13 @@ export default async function NewProductPage({ searchParams }: { searchParams: P
       <PageHeader title="เพิ่มสินค้ารับซื้อ" />
       <ProductForm
         tree={tree}
-        units={units}
+        units={units.filter((u) => (UNITS as readonly string[]).includes(u.name))}
         initial={{
           title: "",
           description: "",
           price: "",
           priceNote: "",
-          unitId: String(units[0]?.id ?? ""),
+          unitId: String(units.find((u) => u.name === UNITS[0])?.id ?? ""),
           mainCategoryId: main ? String(main.id) : "",
           subCategoryId: sub ? String(sub.id) : "",
           isActive: true,

@@ -10,6 +10,7 @@ import { fmtQty } from "@/lib/bill";
 import { addStockIn, deleteStockIn } from "@/lib/trade-actions";
 import type { StockSource } from "@/lib/trade-queries";
 import { fmtDate } from "@/lib/trend";
+import { qtyDecimals } from "@/lib/units";
 
 type Item = { key: string; productId: number | null; title: string; unitName: string | null; fromLots: number; added: number; total: number };
 
@@ -95,6 +96,7 @@ export function StockIn({ products, items, history }: { products: TradeOption[];
               id="stockQty"
               value={qty}
               onValueChange={setQty}
+              decimals={qtyDecimals(picked?.unitName)}
               onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), save())}
               placeholder="0"
               className="h-10 w-full rounded-lg border border-slate-200 px-3 text-right text-base outline-none focus:border-brand-500 focus:ring-3 focus:ring-brand-500/15"

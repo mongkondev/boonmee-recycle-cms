@@ -1,8 +1,9 @@
 import { notFound } from "next/navigation";
+import { UNITS } from "@/lib/units";
 import { TradeForm } from "@/components/trade-form";
 import { bangkokDay, fmtSaleNo } from "@/lib/bill";
 import { toParty } from "@/lib/party";
-import { getSettings, getUnits } from "@/lib/queries";
+import { getSettings } from "@/lib/queries";
 import { getAttachments, getCustomers, getSale, getSellProducts, getSourceOptions, getStockSources } from "@/lib/trade-queries";
 
 export const metadata = { title: "แก้ไขใบขาย" };
@@ -11,12 +12,12 @@ export default async function EditSalePage({ params }: { params: Promise<{ id: s
   const id = Number((await params).id);
   const sale = Number.isInteger(id) ? await getSale(id) : null;
   if (!sale) notFound();
-  const [products, sources, stock, customers, units, settings, slips] = await Promise.all([
+  const [products, sources, stock, customers, settings, slips] = await Promise.all([
     getSellProducts(),
     getSourceOptions(id),
     getStockSources(id),
     getCustomers(),
-    getUnits(),
+   
     getSettings(),
     getAttachments({ saleId: id }),
   ]);
@@ -30,7 +31,7 @@ export default async function EditSalePage({ params }: { params: Promise<{ id: s
         sources={sources}
         stock={stock}
         customers={customers}
-        units={units.map((u) => u.name)}
+        units={[...UNITS]}
         settings={settings}
         initial={{
           id: sale.id,
@@ -43,7 +44,6 @@ export default async function EditSalePage({ params }: { params: Promise<{ id: s
           rows: sale.items.map((i) => ({
             sourceItemId: i.sourceItemId,
             lotId: i.lotId,
-            noLot: i.lotId === null && i.sourceItemId === null,
             auto: i.autoLot,
             productId: i.productId,
             title: i.title,

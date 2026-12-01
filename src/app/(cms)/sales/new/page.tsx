@@ -1,18 +1,19 @@
 import { TradeForm } from "@/components/trade-form";
+import { UNITS } from "@/lib/units";
 import { bangkokToday } from "@/lib/bill";
 import { emptyParty } from "@/lib/party";
-import { getSettings, getUnits } from "@/lib/queries";
+import { getSettings } from "@/lib/queries";
 import { getCustomers, getSellProducts, getSourceOptions, getStockSources } from "@/lib/trade-queries";
 
 export const metadata = { title: "ขายออก" };
 
 export default async function NewSalePage({ searchParams }: { searchParams: Promise<{ lot?: string }> }) {
-  const [products, sources, stock, customers, units, settings, sp] = await Promise.all([
+  const [products, sources, stock, customers, settings, sp] = await Promise.all([
     getSellProducts(),
     getSourceOptions(),
     getStockSources(),
     getCustomers(),
-    getUnits(),
+   
     getSettings(),
     searchParams,
   ]);
@@ -22,13 +23,13 @@ export default async function NewSalePage({ searchParams }: { searchParams: Prom
     <>
       <TradeForm
         title="ขายออก / รายรับ"
-        description="เลือก LOT แล้วเพิ่มแถวเลือกของใน LOT นั้น หรือ “ไม่ระบุ LOT” แล้วระบบหา LOT จากสินค้าให้ · ยอดขายหักทุนคงเหลือของ LOT อัตโนมัติ"
+        description="เลือกสินค้า กรอกจำนวน แล้วระบบบอกว่าตัดจาก LOT ไหนบ้าง (LOT เก่าก่อน · FIFO) · สินค้าหน่วย กก. ตัดอัตโนมัติ ส่วน ชิ้น/เครื่อง เลือก LOT เองได้"
         mode="sell"
         products={products}
         sources={sources}
         stock={stock}
         customers={customers}
-        units={units.map((u) => u.name)}
+        units={[...UNITS]}
         settings={settings}
         initial={{
           party: emptyParty(),

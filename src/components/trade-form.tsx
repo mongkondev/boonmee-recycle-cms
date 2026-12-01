@@ -1,9 +1,9 @@
 "use client";
 
-import { Banknote, Eye, FileCheck2, Landmark, LoaderCircle, Package, Plus, Save, Search, Trash2, UserRound } from "lucide-react";
+import { Banknote, Eye, FileCheck2, Landmark, LoaderCircle, Plus, Save, Search, Trash2, UserRound } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useId, useMemo, useRef, useState } from "react";
-import { PriceInput } from "@/components/price-input";
+import { PriceInput, sanitizePriceInput } from "@/components/price-input";
 import { Button, Card, cn, FormError, Input, Label, PageHeader } from "@/components/ui";
 import { saveBill } from "@/lib/bill-actions";
 import { BILL_MAX_ROWS, BILL_MIN_ROWS, fmtBillNo, fmtMoney, fmtQty, fmtSaleNo } from "@/lib/bill";
@@ -11,6 +11,7 @@ import { allocate, sameItem, toAllocSources } from "@/lib/allocate";
 import { saveSale } from "@/lib/trade-actions";
 import type { Customer, SourceOption, StockSource } from "@/lib/trade-queries";
 import { fmtPrice } from "@/lib/trend";
+import { isWeight, qtyDecimals } from "@/lib/units";
 import type { ShopSettings } from "@/lib/types";
 import { DocPreview } from "./doc-preview";
 import { SlipField } from "./slips";
@@ -30,20 +31,14 @@ export type TradeOption = {
 
 type Row = {
   key: number;
-  /** selling: rows of one group share the lot they are sold from */
-  group: number;
   /** buying: the existing purchase line being edited */
   itemId?: number;
-  /** selling: the lot this row's group sells from */
+  /** selling: deducted from this whole lot (its lines in order) */
   lotId?: number | null;
-  /** selling: the purchase line this sale is deducted from (its lot's balance goes down) */
+  /** selling: deducted from exactly this purchase line (its lot's balance goes down) */
   sourceItemId: number | null;
-  /** selling: not tied to one lot; each line picks an item from any open lot (or the mixed pile) */
-  noLot?: boolean;
-  /** selling, "ไม่ระบุ LOT": the lots are found from the item, oldest first (no line picked) */
+  /** selling: with no lot or line picked, find the lots from the item, oldest first (FIFO); weight is always FIFO */
   auto?: boolean;
-  /** selling: text typed into the lot search before a lot is picked */
-  sourceQuery?: string;
   productId: number | null;
   title: string;
   unitName: string;
@@ -69,7 +64,7 @@ export type TradeFormValues = {
   slips?: string[];
   /** selling: image ids of the buyer's own bill / receipt */
   bills?: string[];
-  rows: Omit<Row, "key" | "group">[];
+  rows: Omit<Row, "key">[];
 };
 
 const TEXT = {
@@ -78,13 +73,11 @@ const TEXT = {
 };
 
 let nextKey = 0;
-const blankRow = (group = 0, lotId: number | null = null, noLot = false, sourceItemId: number | null = null): Row => ({
+const blankRow = (): Row => ({
   key: nextKey++,
-  group,
-  lotId,
-  sourceItemId,
-  noLot,
-  auto: noLot && !sourceItemId,
+  lotId: null,
+  sourceItemId: null,
+  auto: true,
   productId: null,
   title: "",
   unitName: "",
@@ -98,6 +91,8 @@ const amountOf = (r: Row) => {
   const v = num(r.qty) * num(r.unitPrice);
   return Number.isFinite(v) ? Math.round(v * 100) / 100 : 0;
 };
+/** selling: no lot or line picked, so the lots are found from the item, oldest first */
+const isAuto = (r: Row) => !!r.auto && !r.sourceItemId && !r.lotId;
 const inputCls = "h-10 w-full rounded-lg border border-slate-200 px-2.5 text-sm outline-none focus:border-brand-500 focus:ring-3 focus:ring-brand-500/15";
 
 /** Line-item form shared by รับซื้อเข้า (bills) and ขายออก (sales). */
@@ -140,24 +135,9 @@ export function TradeForm({
   // a purchase bill prints like a 10-line paper pad; sales lines carry a lot picker each, so start with fewer
   const minRows = selling ? 3 : BILL_MIN_ROWS;
   const [rows, setRows] = useState<Row[]>(() => {
-    const lotOf = new Map(sources.map((s) => [s.id, s.lotId]));
-    // consecutive lines sold from the same lot form one group
-    let group = 0;
-    let prevKey: string | undefined;
-    const filled = initial.rows.map((r) => {
-      const lotId = r.noLot ? null : (r.lotId ?? (r.sourceItemId ? lotOf.get(r.sourceItemId) : null) ?? null);
-      const k = r.noLot ? "none" : String(lotId);
-      if (prevKey !== undefined && prevKey !== k) group++;
-      prevKey = k;
-      return { ...r, lotId, group, key: nextKey++ };
-    });
-    const last = filled.at(-1);
-    return [
-      ...filled,
-      ...Array.from({ length: Math.max(0, minRows - filled.length) }, () => blankRow(group, last?.lotId ?? null, !!last?.noLot)),
-    ];
+    const filled = initial.rows.map((r) => ({ ...r, key: nextKey++ }));
+    return [...filled, ...Array.from({ length: Math.max(0, minRows - filled.length) }, blankRow)];
   });
-  const groups = [...new Set(rows.map((r) => r.group))];
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState<string | null>(null);
   const [preview, setPreview] = useState(false);
@@ -182,35 +162,6 @@ export function TradeForm({
     }
     return m;
   }, [sources]);
-  const lotOptions = useMemo(
-    () => [
-      { key: "none", title: "ไม่ระบุ LOT", group: "หยิบของจาก LOT ไหนก็ได้ที่ยังเปิดอยู่ · หักทุนตามของที่เลือก", lot: null as Lot | null },
-      ...[...lots.values()].map((l) => ({
-        key: String(l.id),
-        title: l.lotNo,
-        group: [`${l.items.length} รายการ`, l.items.map((i) => i.title).join(", "), l.lotNote, l.customerName].filter(Boolean).join(" · "),
-        lot: l as Lot | null,
-      })),
-    ],
-    [lots],
-  );
-  // selling: the lot's own items come first in a line's search, then the catalogue (e.g. copper taken out of a fridge)
-  const lotItemOptions = useMemo(() => {
-    const opt = (s: SourceOption): TradeOption => ({
-      key: `s${s.id}`,
-      productId: s.productId,
-      title: s.title,
-      group: `${s.lotNo} · ซื้อ ${fmtQty(s.qty)} ${s.unitName ?? ""}${s.qty ? ` · ทุน/หน่วย ${fmtMoney(s.cost / s.qty)}` : ""}`,
-      unitName: s.unitName,
-      // last selling price of the same catalogue item, if it was sold before
-      price: (s.productId !== null ? products.find((p) => p.productId === s.productId)?.price : null) ?? null,
-      sourceId: s.id,
-    });
-    const all = sources.map(opt);
-    return { all: [...all, ...products], byLot: new Map([...lots.values()].map((l) => [l.id, [...l.items.map(opt), ...products]])) };
-  }, [sources, lots, products]);
-  const rowOptions = (r: Row) => (!selling ? products : r.lotId ? (lotItemOptions.byLot.get(r.lotId) ?? products) : r.noLot ? lotItemOptions.all : products);
-
   const customerOptions = useMemo(
     () =>
       customers.map((c) => ({
@@ -230,9 +181,9 @@ export function TradeForm({
   const plan = selling
     ? allocate(
         rows.map((r) => ({
-          sourceItemId: r.lotId || r.noLot ? r.sourceItemId : null,
-          lotId: r.lotId ?? null,
-          auto: !!r.noLot && !!r.auto && !r.sourceItemId,
+          sourceItemId: r.sourceItemId,
+          lotId: r.sourceItemId ? null : (r.lotId ?? null),
+          auto: isAuto(r),
           productId: r.productId,
           title: r.title,
           unitName: r.unitName.trim() || null,
@@ -249,6 +200,15 @@ export function TradeForm({
     if (a.qty !== null) qtyBySource.set(a.sourceId, (qtyBySource.get(a.sourceId) ?? 0) + a.qty);
   }
   const [closeLots, setCloseLots] = useState<number[]>([]);
+  // selling: lots this sale takes from, with their cost left after saving
+  const touchedLots = [...new Set(plan.flat().flatMap((a) => (a.sourceId > 0 ? [sourceById.get(a.sourceId)?.lotId ?? 0] : [])))]
+    .map((id) => lots.get(id))
+    .filter((l) => !!l)
+    .map((l) => ({
+      ...l,
+      after: Math.round((l.remaining - l.items.reduce((t, it) => t + (usedBySource.get(it.id) ?? 0), 0)) * 100) / 100,
+      qtyAfter: l.items.reduce((t, it) => t + Math.max(0, it.qtyLeft - (qtyBySource.get(it.id) ?? 0)), 0),
+    }));
 
   /** Selling: how much of an item is still there to sell (open lots, minus what this form already sells). */
   const available = (o: Pick<TradeOption, "sourceId" | "productId" | "title" | "unitName">, exceptRow?: Row) => {
@@ -271,41 +231,43 @@ export function TradeForm({
       </span>
     );
 
+  // selling: pick the item (ประเภท) — every catalogue item plus anything in stock that is not in the catalogue;
+  // items with stock come first. Which lots it comes out of follows from the quantity.
+  const sellOptions = useMemo(() => {
+    if (!selling) return products;
+    const extra: TradeOption[] = [];
+    for (const s of allocSources) {
+      const known = [...products, ...extra].some((p) => sameItem(s, p));
+      if (!known) extra.push({ key: `t${s.id}`, productId: s.productId, title: s.title, group: "ไม่อยู่ในรายการสินค้า", unitName: s.unitName, price: null });
+    }
+    const stockOf = (o: TradeOption) => allocSources.filter((s) => sameItem(s, o)).reduce((t, s) => t + s.qtyLeft, 0);
+    return [...products, ...extra]
+      .map((o) => ({ o, have: stockOf(o) }))
+      .sort((a, b) => Number(b.have > 0) - Number(a.have > 0))
+      .map(({ o }) => o);
+  }, [selling, products, allocSources]);
+
   const patch = (key: number, p: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...p } : r)));
 
-  /** Add a line (selling: inside `group`, sold from the same lot as the rest of the group). */
-  const addRow = (group = groups.at(-1) ?? 0) => {
+  const addRow = () => {
     if (rows.length >= BILL_MAX_ROWS) return;
-    const first = rows.find((x) => x.group === group);
-    const lot = first?.lotId ? lots.get(first.lotId) : undefined;
-    const r = blankRow(group, first?.lotId ?? null, !!first?.noLot, lot?.items.length === 1 ? lot.items[0].id : null);
-    setRows((rs) => {
-      const at = rs.findLastIndex((x) => x.group === group) + 1;
-      return at ? [...rs.slice(0, at), r, ...rs.slice(at)] : [...rs, r];
-    });
+    const r = blankRow();
+    setRows((rs) => [...rs, r]);
     focus(r.key, "title");
   };
 
-  /** Selling from another lot in the same sale. */
-  const addGroup = () => {
-    if (rows.length >= BILL_MAX_ROWS) return;
-    const r = blankRow(Math.max(...groups) + 1);
-    setRows((rs) => [...rs, r]);
-    focus(r.key, "source");
-  };
-
-  /** Next row's title field; grows the form (or the lot group) when Enter is pressed on its last row. */
+  /** Next row's title field; grows the form when Enter is pressed on its last row. */
   const goNextRow = (key: number) => {
-    const i = rows.findIndex((r) => r.key === key);
-    const next = rows[i + 1];
-    if (next && (!selling || next.group === rows[i].group)) focus(next.key, "title");
-    else addRow(rows[i].group);
+    const next = rows[rows.findIndex((r) => r.key === key) + 1];
+    if (next) focus(next.key, "title");
+    else addRow();
   };
 
   const pickItem = (row: Row, o: TradeOption) => {
     patch(row.key, {
-      // a lot's own item was picked: deduct from exactly that line
-      ...(o.sourceId && { sourceItemId: o.sourceId, auto: false }),
+      // weight is always sold first-in-first-out; other items start that way too (a lot can be picked after)
+      ...((isWeight(o.unitName) || !row.title.trim()) && { sourceItemId: null, lotId: null, auto: true }),
+      qty: sanitizePriceInput(row.qty, qtyDecimals(o.unitName)),
       productId: o.productId,
       title: o.title,
       unitName: o.unitName ?? "",
@@ -314,37 +276,16 @@ export function TradeForm({
     focus(row.key, "qty");
   };
 
-  const setGroupSource = (group: number, p: Partial<Row>) => setRows((rs) => rs.map((r) => (r.group === group ? { ...r, ...p } : r)));
-
-  const pickLot = (group: number, lot: Lot | null) => {
-    const only = lot?.items.length === 1 ? lot.items[0].id : null;
-    setRows((rs) =>
-      rs.map((r) => {
-        if (r.group !== group) return r;
-        // lines already deducted from another lot's item lose that link when switching to a lot
-        const keep = r.sourceItemId && (!lot || lot.items.some((i) => i.id === r.sourceItemId));
-        const sourceItemId = keep ? r.sourceItemId : only;
-        return { ...r, lotId: lot?.id ?? null, noLot: !lot, auto: !lot && !sourceItemId, sourceQuery: "", sourceItemId };
-      }),
-    );
-    // selling the purchased item as it is: start the first line from the same item; it can be changed to the part sold
-    const first = rows.find((r) => r.group === group)!;
-    if (lot?.items.length === 1 && !first.title) patch(first.key, { title: lot.items[0].title, unitName: lot.items[0].unitName ?? "" });
-    focus(first.key, "title");
+  /** Selling: where a row is deducted from — FIFO ("auto"), no lot (""), a whole lot ("lot:<id>") or one line ("item:<id>"). */
+  const setSource = (r: Row, v: string) => {
+    const [kind, id] = v.split(":");
+    patch(r.key, { auto: kind === "auto", lotId: kind === "lot" ? Number(id) : null, sourceItemId: kind === "item" ? Number(id) : null });
   };
-
-  /** Deduct a line from a purchase line; an empty line starts as that item. */
-  const pickSource = (r: Row, s: SourceOption | undefined, auto = false) =>
-    patch(r.key, { sourceItemId: s?.id ?? null, auto: !s && auto, ...(s && !r.title.trim() && { title: s.title, unitName: s.unitName ?? "", productId: null }) });
 
   const removeRow = (key: number) =>
     setRows((rs) => {
-      const gone = rs.find((r) => r.key === key)!;
       const left = rs.filter((r) => r.key !== key);
-      if (!selling) return left.length >= minRows ? left : [...left, blankRow()];
-      // keep the lot group alive with an empty line while it is the only group
-      if (left.some((r) => r.group === gone.group) || left.length) return left;
-      return [blankRow(gone.group, gone.lotId ?? null, !!gone.noLot)];
+      return left.length >= minRows ? left : [...left, blankRow()];
     });
 
   async function submit(issueBill: boolean) {
@@ -352,7 +293,6 @@ export function TradeForm({
     const used = rows.filter((r) => r.title.trim() || r.qty || r.unitPrice);
     for (const r of used) {
       const n = rows.indexOf(r) + 1;
-      if (selling && !r.lotId && !r.noLot) return setError(`แถวที่ ${n}: กรุณาเลือกว่าขายจาก LOT ไหน หรือ "ไม่ระบุ LOT"`);
       if (!r.title.trim()) return setError(`แถวที่ ${n}: กรุณากรอกชื่อรายการ`);
       if (!(num(r.qty) > 0)) return setError(`แถวที่ ${n}: กรุณากรอกจำนวน`);
       if (!Number.isFinite(num(r.unitPrice))) return setError(`แถวที่ ${n}: กรุณากรอก${text.price}`);
@@ -372,8 +312,8 @@ export function TradeForm({
           ...common,
           billImageIds: billImages,
           saleDate: head.date,
-          closeLotIds: closeLots.filter((id) => rows.some((r) => r.lotId === id)),
-          items: used.map((r) => ({ ...line(r), sourceItemId: r.sourceItemId, lotId: r.lotId ?? null, auto: !!r.noLot && !!r.auto && !r.sourceItemId })),
+          closeLotIds: closeLots.filter((id) => touchedLots.some((l) => l.id === id)),
+          items: used.map((r) => ({ ...line(r), sourceItemId: r.sourceItemId, lotId: r.sourceItemId ? null : (r.lotId ?? null), auto: isAuto(r) })),
         })
       : await saveBill({
           ...common,
@@ -397,13 +337,13 @@ export function TradeForm({
         <ItemPicker
           inputRef={reg(r.key, "title")}
           value={r.title}
-          linked={r.productId !== null || (!!r.sourceItemId && sourceById.get(r.sourceItemId)?.title === r.title)}
-          options={rowOptions(r)}
-          placeholder={selling ? "รายการที่ขาย เช่น ทองแดง" : "ค้นหาหรือพิมพ์รายการ"}
+          linked={r.productId !== null}
+          options={selling ? sellOptions : products}
+          placeholder={selling ? "เลือกสินค้าที่ขาย เช่น ทองแดง" : "ค้นหาหรือพิมพ์รายการ"}
           onType={(title) => patch(r.key, { title, productId: null })}
           onPick={(o) => pickItem(r, o)}
           right={(o) =>
-            selling && (o.sourceId || available(o, r)) ? (
+            selling && available(o) ? (
               <span className="flex flex-col items-end gap-0.5">
                 {availBadge(available(o, r))}
                 {o.price !== null && <span className="text-xs text-slate-500 tabular-nums">ขายล่าสุด {fmtPrice(o.price)}</span>}
@@ -430,6 +370,7 @@ export function TradeForm({
             ref={reg(r.key, "qty")}
             value={r.qty}
             onValueChange={(qty) => patch(r.key, { qty })}
+            decimals={qtyDecimals(r.unitName)}
             onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), focus(r.key, "price"))}
             placeholder="จำนวน"
             aria-label={`จำนวน แถวที่ ${i + 1}`}
@@ -437,7 +378,13 @@ export function TradeForm({
           />
           <select
             value={r.unitName}
-            onChange={(e) => patch(r.key, { unitName: e.target.value })}
+            onChange={(e) =>
+              patch(r.key, {
+                unitName: e.target.value,
+                qty: sanitizePriceInput(r.qty, qtyDecimals(e.target.value)),
+                ...(selling && isWeight(e.target.value) && { auto: true, lotId: null, sourceItemId: null }),
+              })
+            }
             aria-label={`หน่วย แถวที่ ${i + 1}`}
             className={cn(inputCls, "bg-white px-1.5", !r.unitName && "text-slate-400")}
           >
@@ -461,71 +408,66 @@ export function TradeForm({
           </div>
         </div>
       </div>
-      {selling && (r.lotId || r.noLot) && renderSource(r, i)}
+      {selling && r.title.trim() && renderSource(r, i)}
     </div>
   );
 
-  /** Selling: which purchase line (and so which lot) the row is deducted from, and what saving would do to it. */
+  /** Selling: which lots the row is deducted from (from the quantity typed), and what is left after saving. */
   const renderSource = (r: Row, i: number) => {
-    const lot = r.lotId ? lots.get(r.lotId) : undefined;
     const src = r.sourceItemId ? sourceById.get(r.sourceItemId) : undefined;
+    const lot = !src && r.lotId ? lots.get(r.lotId) : undefined;
+    const auto = isAuto(r);
+    const weight = isWeight(r.unitName);
     const parts = plan[i] ?? [];
-    const opt = (s: SourceOption) => (
-      <option key={s.id} value={s.id}>
-        {s.title} · มีให้ขาย {fmtQty(Math.max(0, available({ sourceId: s.id, productId: null, title: "", unitName: null }, r)?.qty ?? 0))} {s.unitName ?? ""} · ทุนเหลือ{" "}
-        {fmtMoney(s.remaining)}
-      </option>
-    );
-    const auto = !!r.noLot && !!r.auto && !src;
+    const qty = num(r.qty) || 0;
+    const value = src ? `item:${src.id}` : lot ? `lot:${lot.id}` : auto ? "auto" : "";
     return (
       <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 pl-[2.25rem] text-xs sm:pl-[3rem]">
-        <span className="shrink-0 text-slate-500">หักทุนจาก</span>
-        <select
-          value={src ? src.id : auto ? "auto" : ""}
-          onChange={(e) => (e.target.value === "auto" ? pickSource(r, undefined, true) : pickSource(r, sourceById.get(Number(e.target.value))))}
-          aria-label={`หักทุนจาก แถวที่ ${i + 1}`}
-          className={cn(
-            "h-8 max-w-full min-w-0 flex-1 rounded-lg border bg-white px-1.5 text-xs outline-none focus:border-brand-500 sm:max-w-md sm:flex-none",
-            src || auto || lot ? "border-brand-200 font-medium text-ink-900" : "border-slate-200 text-slate-500",
-          )}
-        >
-          {lot ? (
-            <>
-              <option value="">ทั้ง LOT — ระบบหักให้เอง (FIFO)</option>
-              {lot.items.map(opt)}
-            </>
-          ) : (
-            <>
-              <option value="auto">อัตโนมัติ — หา LOT จากสินค้า (LOT เก่าก่อน)</option>
-              <option value="">ไม่ผูก LOT (ไม่หักทุน LOT ใด)</option>
-              {[...lots.values()].map((l) => (
-                <optgroup key={l.id} label={[l.lotNo, l.customerName].filter(Boolean).join(" · ")}>
-                  {l.items.map(opt)}
-                </optgroup>
-              ))}
-            </>
-          )}
-        </select>
-        {r.title.trim() &&
-          !amountOf(r) &&
-          availBadge(available({ sourceId: r.sourceItemId ?? undefined, productId: r.productId, title: r.title, unitName: r.unitName.trim() || null }, r))}
-        {r.title.trim() && amountOf(r) > 0 && (
-          <span className="basis-full text-slate-500 sm:basis-auto">
+        <span className="shrink-0 text-slate-500">ตัดจาก</span>
+        {weight && auto ? (
+          <span className="rounded-md bg-brand-50 px-1.5 py-0.5 font-medium text-brand-700">FIFO · LOT เก่าก่อน (อัตโนมัติ)</span>
+        ) : (
+          <select
+            value={value}
+            onChange={(e) => setSource(r, e.target.value)}
+            aria-label={`ตัดจาก แถวที่ ${i + 1}`}
+            className="h-8 max-w-full min-w-0 flex-1 rounded-lg border border-brand-200 bg-white px-1.5 text-xs font-medium text-ink-900 outline-none focus:border-brand-500 sm:max-w-md sm:flex-none"
+          >
+            <option value="auto">FIFO · LOT เก่าก่อน (อัตโนมัติ)</option>
+            <option value="">ไม่ผูก LOT (ไม่หักทุน LOT ใด)</option>
+            {[...lots.values()].map((l) => (
+              <optgroup key={l.id} label={[l.lotNo, l.customerName].filter(Boolean).join(" · ")}>
+                <option value={`lot:${l.id}`}>
+                  {l.lotNo} ทั้ง LOT · ทุนเหลือ {fmtMoney(l.remaining)}
+                </option>
+                {l.items.map((s) => (
+                  <option key={s.id} value={`item:${s.id}`}>
+                    {s.title} · มี {fmtQty(Math.max(0, s.qtyLeft))} {s.unitName ?? ""} · ทุนเหลือ {fmtMoney(s.remaining)}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        )}
+        {!qty && availBadge(available({ productId: r.productId, title: r.title, unitName: r.unitName.trim() || null }))}
+        {qty > 0 && (
+          <span className="basis-full text-slate-500">
             {parts.length === 0 ? (
-              auto || r.noLot ? (
-                <>ไม่พบสินค้านี้ใน LOT ใด → <b className="text-slate-700">ขายไม่ผูก LOT</b> (นับเข้ากำไร/ขาดทุนรวม)</>
-              ) : null
+              value === "" ? (
+                <>ขายไม่ผูก LOT (นับเข้ากำไร/ขาดทุนรวม)</>
+              ) : (
+                <>ไม่มีสินค้านี้ใน LOT ที่เปิดอยู่ → <b className="text-slate-700">ขายไม่ผูก LOT</b> (นับเข้ากำไร/ขาดทุนรวม)</>
+              )
             ) : (
-              parts.map((p, k) => {
+              parts.map((p) => {
                 if (p.sourceId < 0) {
                   const st = allocSources.find((x) => x.id === p.sourceId)!;
                   const qtyAfter = Math.round((st.qtyLeft - (qtyBySource.get(st.id) ?? 0)) * 1000) / 1000;
                   return (
-                    <span key={p.sourceId} className="block sm:inline">
-                      {k > 0 && <span className="hidden sm:inline"> · </span>}
-                      <span className="font-medium text-slate-600">สต็อกที่เติม </span>
+                    <span key={p.sourceId} className="mr-3 inline-block">
+                      <b className="text-slate-700">สต็อกที่เติม</b>{" "}
                       <span className="tabular-nums">
-                        {fmtQty(p.qty ?? 0)} {st.unitName} ({qtyAfter < 0 ? `เกินที่มี ${fmtQty(-qtyAfter)}` : `เหลือ ${fmtQty(qtyAfter)}`})
+                        {fmtQty(p.qty ?? 0)} {st.unitName} ({qtyAfter < 0 ? <span className="text-accent-600">เกินที่มี {fmtQty(-qtyAfter)}</span> : `เหลือ ${fmtQty(qtyAfter)}`})
                       </span>
                     </span>
                   );
@@ -534,21 +476,18 @@ export function TradeForm({
                 const costAfter = Math.round((s.remaining - (usedBySource.get(s.id) ?? 0)) * 100) / 100;
                 const qtyAfter = Math.round((s.qtyLeft - (qtyBySource.get(s.id) ?? 0)) * 1000) / 1000;
                 return (
-                  <span key={p.sourceId} className="block sm:inline">
-                    {k > 0 && <span className="hidden sm:inline"> · </span>}
-                    {r.noLot ? (
-                      <span className="font-medium text-slate-600 tabular-nums">{s.lotNo} </span>
-                    ) : (
-                      !src && <span className="font-medium text-slate-600">{s.title} </span>
-                    )}
-                    {!r.noLot && !src && p.qty === null && <span className="tabular-nums">−{fmtMoney(p.amount)} · </span>}
-                    {p.qty !== null && (
+                  <span key={p.sourceId} className="mr-3 inline-block">
+                    <b className="text-slate-700 tabular-nums">{s.lotNo}</b>
+                    {s.title !== r.title && <span> {s.title}</span>}{" "}
+                    {p.qty !== null ? (
                       <span className="tabular-nums">
-                        {fmtQty(p.qty)} {s.unitName} ({qtyAfter < 0 ? `เกินที่ซื้อ ${fmtQty(-qtyAfter)}` : `เหลือ ${fmtQty(qtyAfter)}`}) ·{" "}
+                        {fmtQty(p.qty)} {s.unitName} ({qtyAfter < 0 ? <span className="text-accent-600">เกินที่ซื้อ {fmtQty(-qtyAfter)}</span> : `เหลือ ${fmtQty(qtyAfter)}`})
                       </span>
+                    ) : (
+                      <span className="tabular-nums">หักทุน {fmtMoney(p.amount)}</span>
                     )}
-                    ทุนเหลือ{" "}
-                    {costAfter >= 0 ? <b className="text-slate-700 tabular-nums">{fmtMoney(costAfter)}</b> : <b className="text-up">คืนทุนแล้ว +{fmtMoney(-costAfter)}</b>}
+                    {" · "}ทุนเหลือ{" "}
+                    {costAfter >= 0 ? <b className="text-slate-700 tabular-nums">{fmtMoney(costAfter)}</b> : <b className="text-up">กำไร +{fmtMoney(-costAfter)}</b>}
                   </span>
                 );
               })
@@ -645,85 +584,37 @@ export function TradeForm({
           <span className="text-right">ราคารวม</span>
           <span />
         </div>
-        {selling ? (
-          <div className="space-y-3">
-            {groups.map((g, gi) => {
-              const groupRows = rows.filter((r) => r.group === g);
-              const first = groupRows[0];
-              const lot = first.lotId ? lots.get(first.lotId) : undefined;
-              const lotUsed = lot ? lot.items.reduce((s, it) => s + (usedBySource.get(it.id) ?? 0), 0) : 0;
-              const after = lot ? Math.round((lot.remaining - lotUsed) * 100) / 100 : 0;
-              return (
-                <div key={g} className="rounded-xl bg-slate-50/70 p-2 ring-1 ring-slate-200 sm:p-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="shrink-0 rounded-md bg-ink-900 px-2 py-0.5 text-xs font-semibold text-white">LOT {gi + 1}</span>
-                    <div className="min-w-60 flex-1">
-                      <ItemPicker
-                        icon={Package}
-                        inputRef={reg(first.key, "source")}
-                        value={lot ? [lot.lotNo, lot.customerName].filter(Boolean).join(" · ") : first.noLot ? "ไม่ระบุ LOT" : (first.sourceQuery ?? "")}
-                        linked={!!lot || !!first.noLot}
-                        options={lotOptions}
-                        placeholder="เลือก LOT — ค้นหาเลข LOT, note, ของในล็อต"
-                        emptyText="ไม่พบ LOT ที่ยังเปิดอยู่"
-                        onType={(q) => setGroupSource(g, { lotId: null, noLot: false, sourceItemId: null, sourceQuery: q })}
-                        onPick={(o) => pickLot(g, o.lot)}
-                        right={(o) =>
-                          o.lot && (
-                            <span className="text-right text-xs text-slate-500">
-                              ทุนคงเหลือ
-                              <span className="block text-sm font-semibold text-brand-700 tabular-nums">{fmtMoney(o.lot.remaining)}</span>
-                            </span>
-                          )
-                        }
-                      />
-                    </div>
-                  </div>
-                  {lot && (
-                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1 text-xs text-slate-500">
-                      <span>
-                        {lot.items.length} รายการใน LOT · ทุนคงเหลือ {fmtMoney(lot.remaining)} → หลังบันทึก{" "}
-                        {after >= 0 ? <b className="text-slate-700 tabular-nums">{fmtMoney(after)}</b> : <b className="text-up">คืนทุนแล้ว กำไร +{fmtMoney(-after)}</b>}
-                      </span>
-                      <label className="flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
-                        <input
-                          type="checkbox"
-                          className="size-4 accent-brand-600"
-                          checked={closeLots.includes(lot.id)}
-                          onChange={(e) => setCloseLots((c) => (e.target.checked ? [...c, lot.id] : c.filter((x) => x !== lot.id)))}
-                        />
-                        ขายหมดแล้ว ปิด LOT นี้เมื่อบันทึก
-                      </label>
-                    </div>
-                  )}
-                  {first.noLot && (
-                    <p className="mt-1.5 px-1 text-xs text-slate-500">
-                      เลือกหรือพิมพ์สินค้า ระบบหา LOT ที่มีสินค้านั้นให้ เก่าก่อน แบ่งหักหลาย LOT ตามจำนวนที่เหลือ (เปลี่ยนได้ที่ “หักทุนจาก”) · ไม่อยู่ใน LOT ใด = ขายไม่ผูก LOT นับเข้ากำไร/ขาดทุนรวม
-                    </p>
-                  )}
-                  <div className="mt-2 divide-y divide-slate-200/70 rounded-lg bg-white px-2 ring-1 ring-slate-100">
-                    {groupRows.map((r) => renderRow(r, rows.indexOf(r)))}
-                  </div>
-                  <Button type="button" variant="ghost" size="sm" className="mt-1.5 text-brand-700" onClick={() => addRow(g)} disabled={rows.length >= BILL_MAX_ROWS}>
-                    <Plus className="size-4" /> เพิ่มรายการใน LOT นี้
-                  </Button>
-                </div>
-              );
-            })}
+        <div className="divide-y divide-slate-100">{rows.map((r, i) => renderRow(r, i))}</div>
+        {selling && touchedLots.length > 0 && (
+          <div className="mt-3 rounded-xl bg-slate-50/70 p-3 text-xs ring-1 ring-slate-200">
+            <div className="mb-1.5 font-semibold text-slate-700">LOT ที่ตัดในใบขายนี้</div>
+            <ul className="space-y-1.5">
+              {touchedLots.map((l) => (
+                <li key={l.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                  <span className="text-slate-500">
+                    <b className="text-slate-700 tabular-nums">{l.lotNo}</b>
+                    {l.customerName && ` · ${l.customerName}`} · ทุนคงเหลือ {fmtMoney(l.remaining)} → หลังบันทึก{" "}
+                    {l.after >= 0 ? <b className="text-slate-700 tabular-nums">{fmtMoney(l.after)}</b> : <b className="text-up">คืนทุนแล้ว กำไร +{fmtMoney(-l.after)}</b>}
+                    {l.qtyAfter <= 0 && <span className="ml-1 rounded bg-amber-50 px-1 text-amber-700">ของหมดแล้ว</span>}
+                  </span>
+                  <label className="flex cursor-pointer items-center gap-1.5 font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      className="size-4 accent-brand-600"
+                      checked={closeLots.includes(l.id)}
+                      onChange={(e) => setCloseLots((c) => (e.target.checked ? [...c, l.id] : c.filter((x) => x !== l.id)))}
+                    />
+                    ปิด LOT นี้เมื่อบันทึก
+                  </label>
+                </li>
+              ))}
+            </ul>
           </div>
-        ) : (
-          <div className="divide-y divide-slate-100">{rows.map((r, i) => renderRow(r, i))}</div>
         )}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-          {selling ? (
-            <Button type="button" variant="secondary" onClick={addGroup} disabled={rows.length >= BILL_MAX_ROWS}>
-              <Package className="size-4" /> ขายจาก LOT อื่นเพิ่ม
-            </Button>
-          ) : (
-            <Button type="button" variant="secondary" onClick={() => addRow()} disabled={rows.length >= BILL_MAX_ROWS}>
-              <Plus className="size-4" /> เพิ่มแถว
-            </Button>
-          )}
+          <Button type="button" variant="secondary" onClick={addRow} disabled={rows.length >= BILL_MAX_ROWS}>
+            <Plus className="size-4" /> เพิ่มแถว
+          </Button>
           <span className="text-xs text-slate-400">
             {filledCount} รายการ · สูงสุด {BILL_MAX_ROWS} แถว · Enter ที่ช่องราคาเพื่อไปแถวถัดไป
           </span>

@@ -1,11 +1,11 @@
-import { ArrowDownToLine, ArrowUpFromLine, ChartColumn, HandCoins, Package, ReceiptText } from "lucide-react";
+import { ArrowDownToLine, ArrowUpFromLine, ChartColumn, HandCoins, Layers, Package, ReceiptText } from "lucide-react";
 import Link from "next/link";
 import { BuySellChart } from "@/components/buy-sell-chart";
 import { LotTable } from "@/components/lot-table";
 import { Card, cn } from "@/components/ui";
-import { addDays, bangkokToday, fmtBillNo, fmtMoney, fmtSaleNo, monthStart, weekStart } from "@/lib/bill";
+import { addDays, bangkokToday, fmtBillNo, fmtMoney, fmtQty, fmtSaleNo, monthStart, weekStart } from "@/lib/bill";
 import { getBills } from "@/lib/queries";
-import { getDaily, getLots, getSales, getTotals } from "@/lib/trade-queries";
+import { getDaily, getLots, getProductSummary, getSales, getTotals } from "@/lib/trade-queries";
 import { fmtDate } from "@/lib/trend";
 
 export const metadata = { title: "Dashboard" };
@@ -18,12 +18,13 @@ export default async function Dashboard() {
     { label: "เดือนนี้", from: monthStart(today), to: today },
     { label: "รวมทั้งหมด", from: null, to: null },
   ];
-  const [totals, daily, lots, bills, sales] = await Promise.all([
+  const [totals, daily, lots, bills, sales, byType] = await Promise.all([
     Promise.all(periods.map((p) => getTotals(p))),
     getDaily(addDays(today, -13), today),
     getLots({ open: true }),
     getBills("", 5),
     getSales("", 5),
+    getProductSummary(),
   ]);
   const openRemaining = lots.reduce((s, l) => s + l.remaining, 0);
 
@@ -78,6 +79,54 @@ export default async function Dashboard() {
           );
         })}
       </div>
+
+      <Card className="mb-5 overflow-x-auto">
+        <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+          <span className="flex items-center gap-2 text-sm font-semibold text-ink-900">
+            <Layers className="size-4 text-slate-400" /> สรุปตามประเภทสินค้า · ซื้อเข้า / ขายออก / คงเหลือ
+          </span>
+          <Link href="/stock" className="text-xs text-brand-600 hover:underline">สต็อก</Link>
+        </div>
+        {byType.length === 0 ? (
+          <p className="px-4 py-6 text-center text-sm text-slate-400">ยังไม่มีการซื้อขาย</p>
+        ) : (
+          <table className="w-full min-w-[40rem] text-sm">
+            <thead>
+              <tr className="text-xs text-slate-500">
+                <th className="px-4 py-2 text-left font-medium">สินค้า</th>
+                <th className="px-3 py-2 text-right font-medium">ซื้อเข้า</th>
+                <th className="px-3 py-2 text-right font-medium">ขายออก</th>
+                <th className="px-3 py-2 text-right font-medium">คงเหลือ</th>
+                <th className="px-4 py-2 text-right font-medium">ทุนคงเหลือ</th>
+              </tr>
+            </thead>
+            {byType.map((g) => (
+              <tbody key={g.name} className="border-t border-slate-100">
+                <tr>
+                  <td colSpan={5} className="bg-slate-50 px-4 py-1.5 text-xs font-semibold text-slate-600">{g.name}</td>
+                </tr>
+                {g.rows.map((r) => (
+                  <tr key={r.key} className="border-t border-slate-50">
+                    <td className="px-4 py-2 font-medium text-slate-800">{r.title}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">
+                      {r.boughtQty ? <>{fmtQty(r.boughtQty)} <span className="text-xs text-slate-400">{r.unitName}</span></> : <span className="text-slate-300">—</span>}
+                      {r.boughtAmount > 0 && <span className="block text-xs text-slate-400">{fmtMoney(r.boughtAmount)}</span>}
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums">
+                      {r.soldQty ? <>{fmtQty(r.soldQty)} <span className="text-xs text-slate-400">{r.unitName}</span></> : <span className="text-slate-300">—</span>}
+                      {r.soldAmount > 0 && <span className="block text-xs text-slate-400">{fmtMoney(r.soldAmount)}</span>}
+                    </td>
+                    <td className={cn("px-3 py-2 text-right font-semibold tabular-nums", r.onHand > 0 ? "text-brand-700" : "text-slate-400")}>
+                      {fmtQty(r.onHand)} <span className="text-xs font-normal text-slate-400">{r.unitName}</span>
+                    </td>
+                    <td className="px-4 py-2 text-right tabular-nums text-slate-600">{r.costLeft > 0 ? fmtMoney(r.costLeft) : <span className="text-slate-300">—</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            ))}
+          </table>
+        )}
+      </Card>
 
       <div className="mb-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
         <Card className="min-w-0 p-4">

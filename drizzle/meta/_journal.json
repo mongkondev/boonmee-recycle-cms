@@ -113,6 +113,13 @@
       "when": 1793030717554,
       "tag": "0015_stock_ins",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796093083043,
+      "tag": "0016_fixed_units",
+      "breakpoints": true
     }
   ]
 }

@@ -223,31 +223,6 @@ export async function reorder(table: "main" | "sub" | "product" | "unit", ids: n
   return { ok: true };
 }
 
-/* ---------------- units ---------------- */
-
-export async function saveUnit(input: { id?: number; name: string }): Promise<ActionResult> {
-  await requireUser();
-  const name = nameSchema.safeParse(input.name);
-  if (!name.success) return fail(name.error.issues[0].message);
-  const dup = await db.query.units.findFirst({ where: eq(schema.units.name, name.data) });
-  if (dup && dup.id !== input.id) return fail("มีหน่วยนี้อยู่แล้ว");
-  if (input.id) {
-    await db.update(schema.units).set({ name: name.data }).where(eq(schema.units.id, input.id));
-  } else {
-    const [{ max }] = await db.select({ max: sql<number>`coalesce(max(sort_order), -1)::int` }).from(schema.units);
-    await db.insert(schema.units).values({ name: name.data, sortOrder: max + 1 });
-  }
-  revalidateAll();
-  return { ok: true };
-}
-
-export async function deleteUnit(id: number): Promise<ActionResult> {
-  await requireUser();
-  await db.delete(schema.units).where(eq(schema.units.id, id));
-  revalidateAll();
-  return { ok: true };
-}
-
 /* ---------------- products ---------------- */
 
 const productSchema = z.object({

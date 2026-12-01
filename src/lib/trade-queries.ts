@@ -1,7 +1,7 @@
 import "server-only";
 import { asc, eq, sql, type SQL } from "drizzle-orm";
 import { db, schema } from "@/db";
-import { getBillProducts } from "./queries";
+import { getBillProducts, getProducts } from "./queries";
 
 const BKK = sql.raw("'Asia/Bangkok'");
 const ITEM_KEY = sql.raw(`coalesce('p' || m.product_id, 't' || lower(trim(m.title))) || '|' || coalesce(m.unit_name, '')`);
@@ -394,4 +394,78 @@ export async function getStockSummary() {
   sources.forEach((s) => add(s, "fromLots"));
   stock.forEach((s) => add(s, "added"));
   return { sources, stock, items: [...m.values()].map((r) => ({ ...r, total: round3(Math.max(0, r.fromLots) + r.added) })) };
+}
+
+export type ProductSummaryRow = {
+  key: string;
+  productId: number | null;
+  title: string;
+  unitName: string | null;
+  boughtQty: number;
+  boughtAmount: number;
+  soldQty: number;
+  soldAmount: number;
+  /** on hand to sell: open lots (same item, same unit) plus stock added by hand */
+  onHand: number;
+  /** cost of open lot lines of this item not yet recovered by sales */
+  costLeft: number;
+};
+
+/**
+ * All-time buying / selling / on hand per item (ประเภทสินค้า), grouped by main category in catalogue order.
+ * Items not in the catalogue (typed by hand) are grouped at the end.
+ */
+export async function getProductSummary() {
+  const key = (productId: number | null, title: string, unit: string | null) =>
+    `${productId ? `p${productId}` : `t${title.toLowerCase().replace(/\s+/g, "")}`}|${unit ?? ""}`;
+  const totals = (table: "bill_items" | "sale_items") =>
+    db.execute<Record<string, unknown>>(sql`
+      select product_id, min(title) as title, unit_name, sum(qty) as qty, sum(amount) as amount,
+             case when product_id is null then lower(regexp_replace(title, '\\s+', '', 'g')) end as tkey
+      from ${sql.raw(table)} group by product_id, tkey, unit_name
+    `);
+  const [products, bought, sold, stock] = await Promise.all([getProducts(), totals("bill_items"), totals("sale_items"), getStockSummary()]);
+
+  const m = new Map<string, ProductSummaryRow>();
+  // lines typed by hand with a catalogue item's name count as that item (as the sale form matches them)
+  const byTitle = new Map(products.map((p) => [p.title.toLowerCase().replace(/\s+/g, ""), p.id]));
+  const row = (id: number | null, title: string, unitName: string | null) => {
+    const productId = id ?? byTitle.get(title.toLowerCase().replace(/\s+/g, "")) ?? null;
+    const k = key(productId, title, unitName);
+    let r = m.get(k);
+    if (!r) {
+      r = { key: k, productId, title, unitName, boughtQty: 0, boughtAmount: 0, soldQty: 0, soldAmount: 0, onHand: 0, costLeft: 0 };
+      m.set(k, r);
+    }
+    return r;
+  };
+  for (const b of bought) {
+    const r = row(b.product_id as number | null, b.title as string, b.unit_name as string | null);
+    r.boughtQty = round3(r.boughtQty + Number(b.qty));
+    r.boughtAmount = round2(r.boughtAmount + Number(b.amount));
+  }
+  for (const s of sold) {
+    const r = row(s.product_id as number | null, s.title as string, s.unit_name as string | null);
+    r.soldQty = round3(r.soldQty + Number(s.qty));
+    r.soldAmount = round2(r.soldAmount + Number(s.amount));
+  }
+  for (const s of stock.items) row(s.productId, s.title, s.unitName).onHand = s.total;
+  for (const s of stock.sources) {
+    const r = row(s.productId, s.title, s.unitName);
+    r.costLeft = round2(r.costLeft + s.remaining);
+  }
+
+  const byProduct = new Map(products.map((p, i) => [p.id, { p, i }]));
+  const groups = new Map<string, { name: string; order: number; rows: (ProductSummaryRow & { order: number })[] }>();
+  for (const r of m.values()) {
+    const hit = r.productId !== null ? byProduct.get(r.productId) : undefined;
+    const name = hit ? hit.p.mainName : "อื่นๆ (ไม่อยู่ในรายการสินค้า)";
+    const g = groups.get(name) ?? { name, order: hit ? hit.i : Number.MAX_SAFE_INTEGER, rows: [] };
+    g.order = Math.min(g.order, hit ? hit.i : Number.MAX_SAFE_INTEGER);
+    g.rows.push({ ...r, title: hit ? hit.p.title : r.title, order: hit ? hit.i : Number.MAX_SAFE_INTEGER });
+    groups.set(name, g);
+  }
+  return [...groups.values()]
+    .sort((a, b) => a.order - b.order)
+    .map((g) => ({ name: g.name, rows: g.rows.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title, "th")) }));
 }
